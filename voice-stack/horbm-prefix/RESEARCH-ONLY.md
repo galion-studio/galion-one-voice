@@ -5,8 +5,10 @@
 This crate's *code* is MIT. The English dialogue sources under
 `G:\galion\research-data\dialogue` and every built index under
 `G:\galion\work\horbm-prefix\index` include third-party text under mixed
-licences, including CC BY-NC and CC BY-NC-SA. Those files must not be
-committed to git and must not ship in a public perpetual-open-MIT release.
+licences, including CC BY-NC and CC BY-NC-SA. That directory holds
+`prefix.fst`, `replies.fst`, `replies.pack`, and `replies.meta.json`.
+Those files must not be committed to git and must not ship in a public
+perpetual-open-MIT release.
 
 Sources used (English only; LCCC and KdConv are excluded):
 

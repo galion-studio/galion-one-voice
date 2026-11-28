@@ -43,6 +43,8 @@
     font:13px/1.45 ui-monospace,monospace;color:#E6EDF3}
   #log:empty{display:none}
   #log li{padding:6px 0;border-top:1px solid #24303C;white-space:pre-wrap;word-break:break-word}
+  .debug{margin:0;max-width:36rem;color:#A7B6C4;font:13px/1.4 ui-monospace,monospace;
+    white-space:pre-wrap;text-align:center}
   @media (max-width:720px){
     #talk{min-height:64px;font-size:1.2rem}
   }
@@ -56,6 +58,7 @@
   </button>
   <button id="talk" type="button" data-state="idle" aria-pressed="false" aria-keyshortcuts="Space">Talk</button>
   <p id="state" class="state">idle</p>
+  <p id="debug" class="debug"></p>
   <section id="turn-log" aria-label="Turn log">
     <h2>Log</h2>
     <ol id="log"></ol>
@@ -68,8 +71,10 @@ const dot = document.getElementById("dot");
 const stateEl = document.getElementById("state");
 const talk = document.getElementById("talk");
 const mark = document.getElementById("mark");
+const debug = document.getElementById("debug");
 let ws, ctx, stream, nextAt = 0, sources = [], seq = 0, frame = [], carry = 0;
 let phase = "off", gen = 0;
+let heard = "";
 let turnRows = [], openTurn = null, lastPartial = "";
 
 function msField(n){ return typeof n === "number" && isFinite(n) ? (n + " ms") : "not measured"; }
@@ -257,7 +262,16 @@ function onMessage(event) {
     if (msg.type === "duplex" && (msg.event === "speak_start" || msg.event === "first_audio")) {
       setState("speaking");
     }
-    if (msg.type === "duplex" && msg.event === "eot") setState("thinking");
+    if (msg.type === "duplex" && msg.event === "eot") {
+      heard = msg.text || "";
+      debug.textContent = "heard: " + heard;
+      setState("thinking");
+    }
+    if (msg.type === "turn") {
+      debug.textContent = "heard: " + heard
+        + "\nsource: " + (msg.source || "")
+        + "\nreply: " + (msg.reply || "");
+    }
     return;
   }
   event.data.arrayBuffer().then((buf) => {

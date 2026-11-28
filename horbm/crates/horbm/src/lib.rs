@@ -119,8 +119,8 @@ mod route;
 
 pub use brain::{Brain, MoodMeta, ResearchFollowUp, WantCounts};
 pub use cards::{
-    blocks_answer, knowledge_dir_from_env, CardError, KnowledgeCards, LoadReport, LoadedPack,
-    WINDOWS_KNOWLEDGE_DIR,
+    blocks_answer, knowledge_dir_from_env, CardError, CardFind, KnowledgeCards, LoadReport,
+    LoadedPack, WINDOWS_KNOWLEDGE_DIR,
 };
 pub use dialogue::{flag_granted, DialogueConsent, Move, OfflineBandit, TurnSnap, RING_CAP};
 pub use galion_emotion_core::standins::memory::{

@@ -6,9 +6,11 @@ listens until this process starts. The laptop does the swap. Do not start
 a second copy on 7881 while one is already running.
 
 The mouth is Piper unless `GALION_DUPLEX_MOUTH` or `--mouth` is `matcha`
-or `stub`. The brain is `HorbmMind::turn_heard`. A miss is exactly
-`I don't know.` The prefix index is optional. Its next-word text is a
-draft query for the knowledge cards and is never spoken.
+or `stub`. The brain is `HorbmMind::turn_heard`. A short line with a
+strong pack hit speaks that reply. Otherwise a confident knowledge card
+speaks. Otherwise a weaker pack hit. A miss is exactly `I don't know.`
+The prefix index is optional. Its next-word text is a draft query and
+is never spoken.
 
 Build this binary with rustc 1.100.1. The duplex crate pulls CHIMERA,
 which is edition 2024. rustc 1.85 cannot compile it.
@@ -51,6 +53,22 @@ refuses port 7881. `POST /v1/turn` resets the shared recognizer at the
 start and end of each take. `POST /v1/mic` is a level and has no
 recognizer. The duplex page does not ask the browser to cancel echo.
 
+`GALION_CONVO_REPLIES` points at the same index directory (or at
+`replies.fst` / `replies.pack`). Unset logs `convo-replies: off`. The
+reply files are built on the laptop and are not in git.
+
+```sh
+export RUSTUP_HOME=/opt/galion/rustup
+export PATH="$RUSTUP_HOME/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin:$PATH"
+cd /mnt/g/galion/work
+cargo run --release --manifest-path voice-stack/Cargo.toml -p horbm-prefix --bin build-replies -- \
+  /mnt/g/galion/research-data/dialogue \
+  /mnt/g/galion/work/horbm-prefix/index
+```
+
+Exit 0 means `replies.fst` and `replies.pack` were written. Exit 1 means
+extract or the build failed. Do not commit those files.
+
 ## Run
 
 ```sh
@@ -59,18 +77,22 @@ export PATH="$RUSTUP_HOME/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin:$PATH"
 export GALION_HORBM_KNOWLEDGE=/mnt/g/galion/horbm/knowledge
 export GALION_VOSK_MODEL=/path/to/vosk-model-small-en-us-0.15
 export GALION_PREFIX_INDEX=/mnt/g/galion/work/horbm-prefix/index/prefix.fst
+export GALION_CONVO_REPLIES=/mnt/g/galion/work/horbm-prefix/index
 export HORBM_DATA=/mnt/g/galion/work/horbm-poc/data
 cd /mnt/g/galion/work
-sh horbm-poc/scripts/run-duplex.sh
+sh horbm-poc/scripts/run-duplex.sh 7882
 ```
 
-`run-duplex.sh` takes a port argument. The default is 7881.
-`sh horbm-poc/scripts/run-duplex.sh 7881 --half-duplex` is the old path.
+Use port 7882 here. Do not restart the process already on 7881.
+`run-duplex.sh` takes a port argument. Its default is 7881.
+`sh horbm-poc/scripts/run-duplex.sh 7882 --half-duplex` is the old path
+on the test port.
 Exit 0 means the process was stopped with Ctrl-C. Exit 1 means the
 toolchain, an env var, or the build failed, or the server returned an error.
 
-`GET http://127.0.0.1:7881/health` includes `"duplex": true` or `false`
-and `"prefix_index": "on"` or `"off"`.
+`GET http://127.0.0.1:7882/health` includes `"duplex": true` or `false`,
+`"prefix_index": "on"` or `"off"`, and `"convo_replies": "on"` or `"off"`
+with `"convo_replies_count"`.
 
 ## Smoke, before the mic
 
