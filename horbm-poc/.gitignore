@@ -1,0 +1,3 @@
+# Fetched weights, generated audio, and local build output.
+# Never commit these. See m2-expressive/fetch.sh.
+/data/

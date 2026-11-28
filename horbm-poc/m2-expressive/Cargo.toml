@@ -1,0 +1,15 @@
+[workspace]
+
+[package]
+name = "m2-expressive"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT AND BSD-3-Clause"
+description = "HORBM expressive layer: nonverbal chunks and a FARGAN vocoder stage"
+
+[dependencies]
+rubato = "0.16"
+
+[build-dependencies]
+cc = "1.1"
