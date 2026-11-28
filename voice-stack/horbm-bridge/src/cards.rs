@@ -33,6 +33,8 @@ struct Card {
     id: String,
     text: String,
     blob: String,
+    /// Heading and file name. A body word alone does not speak the card.
+    name_tokens: Vec<String>,
 }
 
 /// Cards loaded once. The directory is not opened for writing.
@@ -100,15 +102,26 @@ impl CardBrain {
             if body.is_empty() || id.is_empty() {
                 continue;
             }
+            let heading = if ext == "md" {
+                markdown_heading(&text)
+            } else {
+                String::new()
+            };
+            let name_tokens = name_tokens_of(&id, &heading);
             let blob = format!("{id} {body}").to_ascii_lowercase();
             cards.push(Card {
                 id,
                 text: body,
                 blob,
+                name_tokens,
             });
         }
         cards.sort_by(|a, b| a.id.cmp(&b.id));
         Self { cards }
+    }
+
+    fn by_id(&self, id: &str) -> Option<&Card> {
+        self.cards.iter().find(|card| card.id == id)
     }
 
     pub fn answer(&self, query: &str) -> Reply {
@@ -457,11 +470,10 @@ impl CardEngine {
 
     /// True when a card hit is specific enough to speak.
     ///
-    /// An exact title or alias passes. A covering hit passes when
-    /// [`horbm::CardFind::confident`] says so. A prose card passes when the
-    /// query has a content word other than "name" and the line is short.
-    /// "what's your name" against a long verse is false. The kettle note
-    /// stays true.
+    /// An exact title or alias passes. A covering hit passes when a content
+    /// word is in the title or an alias ([`horbm::CardFind::confident`]).
+    /// A markdown note passes when a content word is in the heading or the
+    /// file name. A body-only cover is a miss. The kettle note stays true.
     pub fn accepts_card(&self, text: &str) -> bool {
         self.confident_match(text).is_some()
     }
@@ -477,13 +489,21 @@ impl CardEngine {
             });
         }
         let reply = self.loaded.prose.answer(text);
-        if !prose_confident(text, &reply) {
+        if reply.text.trim().is_empty() || reply.text == UNKNOWN_REPLY {
+            return None;
+        }
+        let words = reply.text.split_whitespace().count();
+        if words == 0 || words > 40 {
             return None;
         }
         let id = reply
             .sources
             .iter()
             .find_map(|source| source.strip_prefix("card:"))?;
+        let card = self.loaded.prose.by_id(id)?;
+        if !card.name_covers(text) {
+            return None;
+        }
         Some(CardMatch {
             id: id.to_string(),
             gist: reply.text,
@@ -655,17 +675,39 @@ fn clean_id(raw: &str) -> String {
         .to_string()
 }
 
-fn prose_confident(query: &str, reply: &Reply) -> bool {
-    if reply.text.trim().is_empty() || reply.text == UNKNOWN_REPLY {
-        return false;
+fn markdown_heading(text: &str) -> String {
+    let text = text.trim_start_matches('\u{feff}');
+    let Some(first) = text.lines().next() else {
+        return String::new();
+    };
+    first
+        .trim()
+        .strip_prefix("# ")
+        .unwrap_or("")
+        .trim()
+        .to_string()
+}
+
+fn name_tokens_of(id: &str, heading: &str) -> Vec<String> {
+    let mut out = tokens(heading);
+    for token in tokens(id) {
+        if !out.iter().any(|have| have == &token) {
+            out.push(token);
+        }
     }
-    let words = reply.text.split_whitespace().count();
-    if words == 0 || words > 40 {
-        return false;
+    out
+}
+
+impl Card {
+    /// A content word of `query` is in the heading or the file name.
+    fn name_covers(&self, query: &str) -> bool {
+        let terms = tokens(query);
+        terms.iter().any(|term| {
+            term.len() >= 3
+                && !matches!(term.as_str(), "name" | "names" | "thing" | "things")
+                && self.name_tokens.iter().any(|token| token == term)
+        })
     }
-    tokens(query).iter().any(|term| {
-        term.len() >= 3 && !matches!(term.as_str(), "name" | "names" | "thing" | "things")
-    })
 }
 
 fn tokens(query: &str) -> Vec<String> {

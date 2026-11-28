@@ -71,8 +71,43 @@ const mark = document.getElementById("mark");
 let ws, ctx, stream, nextAt = 0, sources = [], seq = 0, frame = [], carry = 0;
 let phase = "off", gen = 0;
 let turnRows = [], openTurn = null, lastPartial = "";
+let lastSpeechAt = 0, interruptAt = 0, heardSent = false, allowSpeech = false;
 
 function msField(n){ return typeof n === "number" && isFinite(n) ? (n + " ms") : "not measured"; }
+function pcmRms(pcm) {
+  let s = 0;
+  for (let i = 0; i < pcm.length; i++) { const v = pcm[i]; s += v * v; }
+  return Math.sqrt(s / pcm.length);
+}
+function sendHeard(fields) {
+  if (ws && ws.readyState === 1) {
+    try { ws.send(JSON.stringify(Object.assign({ type: "heard" }, fields))); } catch (e) {}
+  }
+  const row = openTurn;
+  if (!row) return;
+  if (typeof fields.heard_gap_ms === "number") row.heardGap = fields.heard_gap_ms;
+  if (typeof fields.heard_first_audio_ms === "number") row.heardFirst = fields.heard_first_audio_ms;
+  if (typeof fields.heard_stop_ms === "number") row.heardStop = fields.heard_stop_ms;
+  renderLog();
+}
+function noteMic(samples) {
+  if (pcmRms(samples) < 200) return;
+  const now = performance.now();
+  if (sources.length) {
+    if (!interruptAt) interruptAt = now;
+  } else {
+    lastSpeechAt = now;
+  }
+}
+function noteScheduled(pcm) {
+  if (!allowSpeech || heardSent || !lastSpeechAt) return;
+  let speech = false;
+  for (let i = 0; i < pcm.length; i++) { if (pcm[i] !== 0) { speech = true; break; } }
+  if (!speech) return;
+  const gap = Math.round(performance.now() - lastSpeechAt);
+  heardSent = true;
+  sendHeard({ heard_gap_ms: gap, heard_first_audio_ms: gap });
+}
 function sourceOf(list, reply, cardId){
   const sources = Array.isArray(list) ? list.map(String) : [];
   let fromCard = "", fromPack = "", miss = reply === "I don't know.";
@@ -89,7 +124,7 @@ function sourceOf(list, reply, cardId){
 }
 function ensureTurn(){
   if (!openTurn) {
-    openTurn = { heard: "", source: "", card: "", reply: "", ttfa: null, gap: null };
+    openTurn = { heard: "", source: "", card: "", reply: "", ttfa: null, gap: null, heardGap: null, heardFirst: null, heardStop: null };
     turnRows.push(openTurn);
     if (turnRows.length > 24) turnRows.shift();
   }
@@ -106,8 +141,11 @@ function renderLog(){
       + " | source: " + (row.source || "—")
       + " | card: " + (row.card || "—")
       + " | reply: " + (row.reply || "—")
-      + " | ttfa: " + msField(row.ttfa)
-      + " | gap: " + msField(row.gap);
+      + " | worker first audio: " + msField(row.ttfa)
+      + " | frame gap: " + msField(row.gap)
+      + " | heard gap: " + msField(row.heardGap)
+      + " | heard first audio: " + msField(row.heardFirst)
+      + " | heard stop: " + msField(row.heardStop);
     ol.appendChild(li);
   }
   ol.scrollTop = ol.scrollHeight;
@@ -128,17 +166,21 @@ function noteTurn(msg){
   if (msg.event === "eot") {
     const heard = (typeof msg.text === "string" && msg.text) ? msg.text : lastPartial;
     lastPartial = "";
+    heardSent = false;
+    allowSpeech = false;
     if (openTurn && openTurn.heard) closeTurn();
     ensureTurn().heard = heard || "";
     renderLog();
     return;
   }
+  if (msg.event === "backchannel") { allowSpeech = false; return; }
   if (msg.event === "guess" && typeof msg.id === "string" && msg.id) {
     ensureTurn().card = msg.id;
     renderLog();
     return;
   }
   if (msg.event === "speak_start") {
+    allowSpeech = true;
     const row = ensureTurn();
     if (typeof msg.text === "string" && msg.text) row.reply = msg.text;
     if (typeof msg.gap_ms === "number" && isFinite(msg.gap_ms)) row.gap = msg.gap_ms;
@@ -151,6 +193,13 @@ function noteTurn(msg){
     ensureTurn().ttfa = msg.first_audio_ms;
     renderLog();
     return;
+  }
+  if (msg.event === "heard") {
+    const row = ensureTurn();
+    if (typeof msg.heard_gap_ms === "number") row.heardGap = msg.heard_gap_ms;
+    if (typeof msg.heard_first_audio_ms === "number") row.heardFirst = msg.heard_first_audio_ms;
+    if (typeof msg.heard_stop_ms === "number") row.heardStop = msg.heard_stop_ms;
+    renderLog();
   }
   if (msg.event === "reply_done") { renderLog(); closeTurn(); }
 }
@@ -194,6 +243,7 @@ function playPcm(pcm, rate) {
   const when = Math.max(ctx.currentTime + 0.02, nextAt);
   src.start(when);
   nextAt = when + buf.duration;
+  noteScheduled(pcm);
   sources.push(src);
   src.onended = () => {
     const at = sources.indexOf(src);
@@ -238,6 +288,7 @@ function pushMic(input, inRate) {
     frame.push((s * 32767) | 0);
     if (frame.length === FRAME) {
       sendFrame(frame);
+      noteMic(frame);
       frame = [];
     }
     pos += step;
@@ -252,7 +303,11 @@ function onMessage(event) {
     noteTurn(msg);
     if (msg.type === "dot" && msg.state) setState(msg.state);
     if (msg.type === "duplex" && msg.event === "barge_in") {
+      const stop = interruptAt ? Math.round(performance.now() - interruptAt) : null;
       stopPlayback();
+      interruptAt = 0;
+      allowSpeech = false;
+      if (stop != null) sendHeard({ heard_stop_ms: stop });
       setState("listening");
     }
     if (msg.type === "duplex" && (msg.event === "speak_start" || msg.event === "first_audio")) {

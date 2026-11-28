@@ -69,11 +69,15 @@ pub struct TurnOut {
 }
 
 impl TurnOut {
-    /// `pack` when the conversational table spoke, `miss` for exactly
+    /// `phrase` when the Galion phrasebook spoke, `miss` for exactly
     /// `I don't know.`, otherwise `card`.
     pub fn answer_source(&self) -> &'static str {
-        if self.sources.iter().any(|source| source == "pack") {
-            "pack"
+        if self
+            .sources
+            .iter()
+            .any(|source| source.starts_with("phrase:"))
+        {
+            "phrase"
         } else if self.reply.trim() == horbm::UNKNOWN_REPLY {
             "miss"
         } else {

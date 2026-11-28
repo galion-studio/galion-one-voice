@@ -19,9 +19,9 @@ use crate::prefix::{first_clause, PrefixIndex, MISS};
 use crate::prosody::Ear;
 use crate::{BARGE_LOCK_MS, DUCK_MS, FRAME_MS, FRAME_SAMPLES};
 
-/// Live sentence pause when `GALION_EOT_SILENCE_MS` is unset. On the 80 ms
-/// grid, inside the 500–700 ms band. The measure gate keeps 720.
-pub const SENTENCE_PAUSE_MS: u32 = 640;
+/// Finished-line pause when `GALION_EOT_SILENCE_MS` is unset. Three 80 ms
+/// frames. Fillers and unfinished words stay at 640.
+pub const SENTENCE_PAUSE_MS: u32 = crate::eot::FINISHED_PAUSE_MS;
 
 /// How the first spoken piece is chosen.
 ///
@@ -175,7 +175,7 @@ impl Event {
                 gap_ms,
                 mouth,
             } => format!(
-                "{{\"t_ms\":{t_ms},\"event\":\"speak_start\",\"text\":{},\"gap_ms\":{gap_ms},\"mouth\":{}}}",
+                "{{\"t_ms\":{t_ms},\"event\":\"speak_start\",\"text\":{},\"gap_ms\":{gap_ms},\"gap_clock\":\"frame\",\"mouth\":{}}}",
                 json_str(text),
                 json_str(mouth)
             ),
@@ -184,7 +184,7 @@ impl Event {
                 mouth,
                 first_audio_ms,
             } => format!(
-                "{{\"t_ms\":{t_ms},\"event\":\"first_audio\",\"mouth\":{},\"first_audio_ms\":{first_audio_ms}}}",
+                "{{\"t_ms\":{t_ms},\"event\":\"first_audio\",\"mouth\":{},\"first_audio_ms\":{first_audio_ms},\"first_audio_clock\":\"worker\"}}",
                 json_str(mouth)
             ),
             Self::Backchannel {
@@ -196,7 +196,9 @@ impl Event {
                 json_str(text)
             ),
             Self::BargeIn { t_ms, stop_ms } => {
-                format!("{{\"t_ms\":{t_ms},\"event\":\"barge_in\",\"stop_ms\":{stop_ms}}}")
+                format!(
+                    "{{\"t_ms\":{t_ms},\"event\":\"barge_in\",\"stop_ms\":{stop_ms},\"stop_clock\":\"frame\"}}"
+                )
             }
         }
     }
@@ -347,8 +349,8 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         self.barge = BargeEar::energy("synthetic tones are not speech");
     }
 
-    /// Flat-contour sentence pause. The measure gate leaves the 720 ms
-    /// default. The live server sets 640, inside 500–700.
+    /// Finished-line pause. Default 240. `GALION_EOT_SILENCE_MS` may set
+    /// 160–720. Fillers and unfinished words stay at 640.
     pub fn set_sentence_ms(&mut self, ms: u32) {
         self.scorer.set_hold_ms(ms);
     }
@@ -565,7 +567,7 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
             };
         }
         let mut turn = self.scorer.push(cue, &partial);
-        if self.early_yield(&partial, cue.voiced, turn) {
+        if self.early_yield(&partial, cue.voiced, cue.pause_ms, turn) {
             turn = TurnMsg::Yield { question: false };
         }
         let listen = self.scorer.listen();
@@ -706,8 +708,11 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         }
     }
 
-    fn early_yield(&self, partial: &str, voiced: bool, turn: TurnMsg) -> bool {
+    fn early_yield(&self, partial: &str, voiced: bool, pause_ms: u32, turn: TurnMsg) -> bool {
         if voiced || !matches!(turn, TurnMsg::Hold) || !matches!(self.floor, Floor::Listen) {
+            return false;
+        }
+        if pause_ms < self.scorer.finished_pause_ms() {
             return false;
         }
         if partial.trim().is_empty() {
@@ -740,43 +745,73 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         })
     }
 
+    fn prerender_ready(&self, partial: &str) -> bool {
+        if partial.split_whitespace().count() < 2 {
+            return false;
+        }
+        if self.prefix.is_some() {
+            return self.prefix_hint.p_end >= 0.5;
+        }
+        true
+    }
+
     fn guess_while_listening(&mut self, t_ms: u64, partial: &str) {
-        if partial.trim().is_empty() {
+        let partial = partial.trim();
+        if partial.is_empty() || !self.prerender_ready(partial) {
             return;
         }
-        let guessed = self.draft_for(partial).map(|card| {
-            let first = self.cut_line(&card.text, card.atomic).0;
-            (card.id, first)
+        let (id, text, atomic) = if let Some(card) = self.draft_for(partial) {
+            (card.id, card.text, card.atomic)
+        } else if self.prefix.is_some() && self.prefix_hint.p_end >= 0.5 {
+            ("unknown".to_string(), MISS.to_string(), true)
+        } else {
+            return;
+        };
+        let first = self.cut_line(&text, atomic).0;
+        if first.is_empty() {
+            return;
+        }
+        let keep = self.prerender.as_ref().is_some_and(|pre| {
+            let same_line =
+                pre.first == first && (pre.id == id || id.is_empty() || pre.id.is_empty());
+            same_line || (id.is_empty() && !pre.id.is_empty())
         });
-        match guessed {
-            Some((id, first)) => {
-                if self.guess_id.as_deref() == Some(id.as_str()) {
-                    return;
-                }
-                self.audio_logged = false;
-                let chunk = self.mouth.speak_chunk(SpeakChunk {
-                    text: &first,
-                    index: 0,
-                    kind: ChunkKind::Speech,
-                });
-                self.push(Event::Guess {
-                    t_ms,
-                    id: id.clone(),
-                    text: first.clone(),
-                });
-                self.guess_id = Some(id.clone());
-                self.prerender = Some(Prerender {
-                    id,
-                    first,
-                    pcm: chunk.pcm,
-                });
-            }
-            None => {
-                if self.guess_id.is_some() {
-                    self.stop_mouth();
-                }
-                self.guess_id = None;
-                self.prerender = None;
+        if keep {
+            self.fill_prerender();
+            return;
+        }
+        self.audio_logged = false;
+        let chunk = self.mouth.speak_chunk(SpeakChunk {
+            text: &first,
+            index: 0,
+            kind: ChunkKind::Speech,
+        });
+        let pcm = speech_samples(&chunk, self.mouth.first_audio_ms().is_some());
+        self.push(Event::Guess {
+            t_ms,
+            id: id.clone(),
+            text: first.clone(),
+        });
+        self.guess_id = Some(id.clone());
+        self.prerender = Some(Prerender { id, first, pcm });
+    }
+
+    /// Copy speech into a silent prerender once the worker has samples.
+    /// A wait-hum is not speech and is not stored.
+    fn fill_prerender(&mut self) {
+        let Some(pre) = &self.prerender else {
+            return;
+        };
+        if pre.pcm.iter().any(|sample| *sample != 0) {
+            return;
+        }
+        let Some(fresh) = self.mouth.pull_open() else {
+            return;
+        };
+        let pcm = speech_samples(&fresh, self.mouth.first_audio_ms().is_some());
+        if pcm.iter().any(|sample| *sample != 0) {
+            if let Some(pre) = &mut self.prerender {
+                pre.pcm = pcm;
             }
         }
     }
@@ -789,6 +824,9 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         listen: ListenCue,
         out: &mut [i16; FRAME_SAMPLES],
     ) -> bool {
+        if !crate::backchannel::enabled() {
+            return false;
+        }
         if !quiet {
             self.mouth.end_nod();
         } else if !matches!(turn, TurnMsg::Yield { .. }) {
@@ -871,36 +909,38 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         } else {
             match self.cards.confirm(heard) {
                 Some(card) => (card.id.clone(), card.gist.clone(), card.atomic),
-                None => (String::new(), MISS.to_string(), true),
+                None => ("unknown".to_string(), MISS.to_string(), true),
             }
         };
         let (first, rest) = self.cut_line(&gist, atomic);
         let stored = self.prerender.take();
-        let matched = stored
-            .as_ref()
-            .is_some_and(|pre| pre.id == id && pre.first == first && !id.is_empty());
+        let matched = stored.as_ref().is_some_and(|pre| {
+            pre.first == first && (pre.id == id || id.is_empty() || pre.id.is_empty())
+        });
         let pcm = if matched {
             let pre = stored.unwrap().pcm;
             let audible = pre.iter().any(|sample| *sample != 0);
             if audible {
                 pre
             } else if let Some(fresh) = self.mouth.pull_open() {
-                fresh.pcm
+                speech_samples(&fresh, self.mouth.first_audio_ms().is_some())
             } else {
                 pre
             }
         } else {
-            if stored.is_some() {
+            let named_mismatch = stored.as_ref().is_some_and(|pre| {
+                !pre.id.is_empty() && !id.is_empty() && pre.id != id
+            });
+            if named_mismatch {
                 self.stop_mouth();
             }
             self.audio_logged = false;
-            self.mouth
-                .speak_chunk(SpeakChunk {
-                    text: &first,
-                    index: 0,
-                    kind: ChunkKind::Speech,
-                })
-                .pcm
+            let chunk = self.mouth.speak_chunk(SpeakChunk {
+                text: &first,
+                index: 0,
+                kind: ChunkKind::Speech,
+            });
+            speech_samples(&chunk, self.mouth.first_audio_ms().is_some())
         };
         *out = pcm;
         let gap = self
@@ -972,6 +1012,15 @@ fn words(text: &str) -> Vec<String> {
         out.push(cur);
     }
     out
+}
+
+/// Speech samples only. An audible frame before the worker has speech is a
+/// wait-hum, and a prerender must not store or play that.
+fn speech_samples(chunk: &crate::mouth::MouthChunk, worker_ready: bool) -> [i16; FRAME_SAMPLES] {
+    if chunk.audible() && !worker_ready {
+        return [0; FRAME_SAMPLES];
+    }
+    chunk.pcm
 }
 
 fn frame_rms(pcm: &[i16]) -> f32 {
@@ -1081,8 +1130,8 @@ mod tests {
     }
 
     #[test]
-    fn a_strong_fall_speaks_the_prerendered_clause_one_frame_after_speech() {
-        let duplex = run(&["where", "is", "the", "kettle"], &strong_tail(), 2);
+    fn a_finished_line_speaks_the_prerendered_clause_after_240_ms() {
+        let duplex = run(&["where", "is", "the", "kettle"], &strong_tail(), 3);
         let guess = duplex
             .events()
             .iter()
@@ -1097,7 +1146,7 @@ mod tests {
         match speak {
             Event::SpeakStart { text, gap_ms, .. } => {
                 assert_eq!(text, "The kettle");
-                assert_eq!(*gap_ms, 80);
+                assert_eq!(*gap_ms, 240);
             }
             _ => unreachable!(),
         }
@@ -1134,7 +1183,9 @@ mod tests {
             fill_tone(&mut frame, *hz, *amp, &mut phase);
             pcm.push(frame);
         }
-        pcm.push([0i16; FRAME_SAMPLES]);
+        for _ in 0..3 {
+            pcm.push([0i16; FRAME_SAMPLES]);
+        }
         let mut duplex = Duplex::new(
             StubMouth::new(),
             ScriptedPartials::new(cues),
@@ -1168,7 +1219,9 @@ mod tests {
             fill_tone(&mut frame, *hz, *amp, &mut phase);
             pcm_frames.push(frame);
         }
-        pcm_frames.push([0i16; FRAME_SAMPLES]);
+        for _ in 0..3 {
+            pcm_frames.push([0i16; FRAME_SAMPLES]);
+        }
         let mut duplex = Duplex::new(
             StubMouth::new(),
             ScriptedPartials::new(cues),
@@ -1242,7 +1295,9 @@ mod tests {
         let mut voiced = [0i16; FRAME_SAMPLES];
         fill_tone(&mut voiced, 180.0, 8_000, &mut phase);
         pcm.push(voiced);
-        pcm.push([0i16; FRAME_SAMPLES]);
+        for _ in 0..3 {
+            pcm.push([0i16; FRAME_SAMPLES]);
+        }
         let mut duplex = Duplex::new(
             StubMouth::new(),
             ScriptedPartials::new(vec![(0, "where is the kettle".into())]),
@@ -1386,7 +1441,9 @@ mod tests {
             fill_tone(&mut frame, hz, amp, &mut phase);
             pcm.push(frame);
         }
-        pcm.push([0i16; FRAME_SAMPLES]);
+        for _ in 0..3 {
+            pcm.push([0i16; FRAME_SAMPLES]);
+        }
         let barge_at = pcm.len();
         for _ in 0..4 {
             let mut frame = [0i16; FRAME_SAMPLES];
@@ -1413,5 +1470,156 @@ mod tests {
             })
             .collect();
         assert_eq!(stops, vec![160], "events {}", duplex.jsonl());
+    }
+
+    fn quiet_line(text: &str) -> Vec<[i16; FRAME_SAMPLES]> {
+        let mut pcm = Vec::new();
+        let mut phase = 0.0f32;
+        let mut voiced = [0i16; FRAME_SAMPLES];
+        fill_tone(&mut voiced, 180.0, 8_000, &mut phase);
+        pcm.push(voiced);
+        for _ in 0..3 {
+            pcm.push([0i16; FRAME_SAMPLES]);
+        }
+        let _ = text;
+        pcm
+    }
+
+    #[test]
+    fn an_empty_id_keeps_the_prerender_of_the_same_line() {
+        let pcm = quiet_line("where is the kettle");
+        let mut duplex = Duplex::new(
+            StubMouth::new(),
+            ScriptedPartials::new(vec![(0, "where is the kettle".into())]),
+            PrefixIndex::build(Vec::new()),
+        );
+        duplex.set_prefix(|partial| PrefixHint {
+            known: true,
+            p_end: 0.8,
+            yield_early: true,
+            guess: partial.to_string(),
+        });
+        duplex.set_drafter(|_| {
+            Some(DraftCard {
+                id: String::new(),
+                text: "The kettle is on the stove.".into(),
+                atomic: false,
+            })
+        });
+        duplex.set_answerer(|_heard, _question| AnswerLine {
+            id: String::new(),
+            text: "The kettle is on the stove.".into(),
+            atomic: false,
+            speak: true,
+        });
+        for frame in &pcm {
+            duplex.tick(frame).unwrap();
+        }
+        assert_eq!(duplex.mouth().cancels(), 0, "{}", duplex.jsonl());
+        let spoken: Vec<_> = duplex
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                Event::SpeakStart { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(spoken, vec!["The kettle"]);
+    }
+
+    #[test]
+    fn a_miss_prerender_is_kept_when_the_id_is_unknown() {
+        let pcm = quiet_line("what is a kettle");
+        let mut duplex = Duplex::new(
+            StubMouth::new(),
+            ScriptedPartials::new(vec![(0, "what is a kettle".into())]),
+            PrefixIndex::build(Vec::new()),
+        );
+        duplex.set_prefix(|partial| PrefixHint {
+            known: true,
+            p_end: 0.8,
+            yield_early: true,
+            guess: partial.to_string(),
+        });
+        duplex.set_drafter(|_| None);
+        duplex.set_answerer(|_heard, _question| AnswerLine {
+            id: "unknown".into(),
+            text: "I don't know.".into(),
+            atomic: true,
+            speak: true,
+        });
+        for frame in &pcm {
+            duplex.tick(frame).unwrap();
+        }
+        assert_eq!(duplex.mouth().cancels(), 0, "{}", duplex.jsonl());
+        let spoken: Vec<_> = duplex
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                Event::SpeakStart { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(spoken, vec!["I don't know."]);
+    }
+
+    #[test]
+    fn a_low_end_probability_does_not_start_a_prerender() {
+        let pcm = quiet_line("where is the kettle");
+        let mut duplex = Duplex::new(
+            StubMouth::new(),
+            ScriptedPartials::new(vec![(0, "where is the kettle".into())]),
+            PrefixIndex::build(Vec::new()),
+        );
+        duplex.set_prefix(|_| PrefixHint {
+            known: true,
+            p_end: 0.4,
+            yield_early: false,
+            guess: String::new(),
+        });
+        duplex.set_drafter(|_| {
+            Some(DraftCard {
+                id: "card:kettle".into(),
+                text: "The kettle is on the stove.".into(),
+                atomic: false,
+            })
+        });
+        for frame in &pcm {
+            duplex.tick(frame).unwrap();
+        }
+        assert!(!duplex
+            .events()
+            .iter()
+            .any(|event| matches!(event, Event::Guess { .. })));
+    }
+
+    #[test]
+    fn one_word_does_not_start_a_prerender() {
+        let pcm = quiet_line("hello");
+        let mut duplex = Duplex::new(
+            StubMouth::new(),
+            ScriptedPartials::new(vec![(0, "hello".into())]),
+            PrefixIndex::build(Vec::new()),
+        );
+        duplex.set_prefix(|_| PrefixHint {
+            known: true,
+            p_end: 0.9,
+            yield_early: true,
+            guess: "hello".into(),
+        });
+        duplex.set_drafter(|_| {
+            Some(DraftCard {
+                id: "phrase:hello".into(),
+                text: "Hi there.".into(),
+                atomic: true,
+            })
+        });
+        for frame in &pcm {
+            duplex.tick(frame).unwrap();
+        }
+        assert!(!duplex
+            .events()
+            .iter()
+            .any(|event| matches!(event, Event::Guess { .. })));
     }
 }

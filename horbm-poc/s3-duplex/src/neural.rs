@@ -31,6 +31,8 @@ struct Buf {
     /// True from the moment a clause is queued until its samples are copied out.
     open: bool,
     started: Option<Instant>,
+    /// Worker clock. Queued text to the first audible float in this process.
+    /// Not the heard gap. The browser stamps that.
     first_audio_us: Option<u64>,
 }
 
@@ -213,6 +215,7 @@ impl NeuralMouth {
         lock(&self.buf).speaking()
     }
 
+    /// Worker milliseconds, from the queued clause to the first audible float.
     pub fn first_audio_ms(&self) -> Option<u64> {
         lock(&self.buf)
             .first_audio_us

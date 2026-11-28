@@ -1,26 +1,34 @@
-//! End-of-turn. Thresholds are `crates/horbm-ear/eot.toml`, compiled there
-//! with `include_str`. The branches match `Scorer::decide` and
-//! `classify_listen` in `crates/horbm-ear/src/eot.rs`.
+//! End-of-turn. Thresholds started in `crates/horbm-ear/eot.toml`.
 //!
-//! A filler or an unfinished word holds until the sentence pause (720
-//! unless [`Scorer::set_hold_ms`] says otherwise). A strong fall or a
-//! question rise yields at `yield_pause_ms` (80). A mild fall yields at
-//! `mild_pause_ms` (160). A flat contour holds until the sentence pause.
+//! A finished line yields after [`FINISHED_PAUSE_MS`] (240) of quiet.
+//! Finished means a strong fall, a mild fall, a question rise, a flat
+//! contour, or too few pitch frames. A filler or an unfinished word
+//! ("and", "the", "um") holds until [`FILLER_PAUSE_MS`] (640).
+//! [`snap_sentence_ms`] lets `GALION_EOT_SILENCE_MS` move the finished
+//! pause between 160 and 720. It does not move the filler hold.
 //! "you" at the end of a longer line ("how are you") is that line, not
-//! an unfinished word, so a rise is not thrown away. The nod slot is
-//! only a mild fall on the first quiet frame.
+//! an unfinished word. The nod slot is only a mild fall on the first
+//! quiet frame, and the live tick does not play it unless
+//! `GALION_BACKCHANNEL` is on.
 
 use std::collections::VecDeque;
 
 use crate::prosody::Cue;
+use crate::FRAME_MS;
 
 pub const FALL_SEMITONES: f32 = 1.2;
-pub const STRONG_FALL_SEMITONES: f32 = 4.0;
 pub const RISE_SEMITONES: f32 = 1.5;
 pub const ENERGY_RATIO: f32 = 0.65;
 pub const YIELD_PAUSE_MS: u32 = 80;
 pub const MILD_PAUSE_MS: u32 = 160;
+/// Quiet before a finished line yields. Three 80 ms frames.
+pub const FINISHED_PAUSE_MS: u32 = 240;
+/// Quiet before a filler or an unfinished word yields.
+pub const FILLER_PAUSE_MS: u32 = 640;
+/// Upper end of `GALION_EOT_SILENCE_MS`. The old `eot.toml` hold.
 pub const HOLD_PAUSE_MS: u32 = 720;
+/// Lower end of `GALION_EOT_SILENCE_MS`.
+pub const MIN_SENTENCE_MS: u32 = 160;
 pub const MIN_VOICED: usize = 3;
 pub const TRAIL: usize = 4;
 pub const PACE_MIN_HZ: f32 = 1.5;
@@ -60,9 +68,8 @@ pub struct Scorer {
     tail: VecDeque<Voiced>,
     gap_ms: u32,
     listen: ListenCue,
-    /// Flat contour and a real unfinished word. 720 matches `eot.toml`.
-    /// The live server sets this to the sentence pause (500–700 ms).
-    hold_ms: u32,
+    /// Quiet a finished line waits. Default 240. The filler hold is separate.
+    finished_ms: u32,
 }
 
 impl Default for Scorer {
@@ -77,14 +84,18 @@ impl Scorer {
             tail: VecDeque::new(),
             gap_ms: 0,
             listen: ListenCue::None,
-            hold_ms: HOLD_PAUSE_MS,
+            finished_ms: FINISHED_PAUSE_MS,
         }
     }
 
-    /// Sentence pause, snapped to the 80 ms frame. Clamped to 480–720.
+    /// Finished-line pause. Snapped to the 80 ms frame, clamped to 160–720.
+    /// Fillers and unfinished words stay at [`FILLER_PAUSE_MS`].
     pub fn set_hold_ms(&mut self, ms: u32) {
-        let snapped = (ms / 80) * 80;
-        self.hold_ms = snapped.clamp(480, HOLD_PAUSE_MS);
+        self.finished_ms = snap_sentence_ms(ms);
+    }
+
+    pub fn finished_pause_ms(&self) -> u32 {
+        self.finished_ms
     }
 
     /// Drop the contour from the previous take.
@@ -132,37 +143,24 @@ impl Scorer {
             return TurnMsg::Hold;
         }
         let word = last_word(partial);
-        let holding = word
+        let unfinished = word
             .as_deref()
             .is_some_and(|word| holds_line(word, partial));
-        if holding && pause_ms < self.hold_ms {
+        if unfinished {
+            return if pause_ms >= FILLER_PAUSE_MS {
+                TurnMsg::Yield { question: false }
+            } else {
+                TurnMsg::Hold
+            };
+        }
+        if pause_ms < self.finished_ms {
             return TurnMsg::Hold;
         }
-        if holding && pause_ms >= self.hold_ms {
-            return TurnMsg::Yield { question: false };
-        }
-        if word.is_none() || self.tail.len() < MIN_VOICED {
-            return TurnMsg::Hold;
-        }
-        let Some((semis, energy_drop, pace_drop)) = self.contour() else {
-            return TurnMsg::Hold;
-        };
-        let strong = semis <= -STRONG_FALL_SEMITONES && energy_drop;
-        let mild = semis <= -FALL_SEMITONES && energy_drop && !pace_drop;
-        let question = semis >= RISE_SEMITONES;
-        if strong && pause_ms >= YIELD_PAUSE_MS {
-            return TurnMsg::Yield { question: false };
-        }
-        if question && pause_ms >= YIELD_PAUSE_MS {
-            return TurnMsg::Yield { question: true };
-        }
-        if mild && pause_ms >= MILD_PAUSE_MS {
-            return TurnMsg::Yield { question: false };
-        }
-        if pause_ms >= self.hold_ms {
-            return TurnMsg::Yield { question: false };
-        }
-        TurnMsg::Hold
+        let question = self
+            .contour()
+            .map(|(semis, _, _)| semis >= RISE_SEMITONES)
+            .unwrap_or(false);
+        TurnMsg::Yield { question }
     }
 
     fn contour(&self) -> Option<(f32, bool, bool)> {
@@ -219,6 +217,13 @@ fn pace_dropped(tail: &VecDeque<Voiced>) -> bool {
         return false;
     };
     early.rate >= PACE_MIN_HZ && late.rate <= early.rate * PACE_DROP_RATIO
+}
+
+/// Finished-line pause on the 80 ms grid, from 160 to 720.
+pub fn snap_sentence_ms(ms: u32) -> u32 {
+    let grid = FRAME_MS;
+    let snapped = ms.saturating_add(grid / 2) / grid * grid;
+    snapped.clamp(MIN_SENTENCE_MS, HOLD_PAUSE_MS)
 }
 
 fn semitones(early_hz: f32, late_hz: f32) -> f32 {
@@ -279,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn a_strong_fall_yields_at_80_ms_and_a_mild_fall_waits_for_160() {
+    fn a_finished_line_yields_at_240_ms_and_a_mild_fall_is_still_a_listen_cue() {
         let mut strong = Scorer::new();
         for (f0, energy) in [
             (230.0, 8_000.0),
@@ -289,11 +294,12 @@ mod tests {
         ] {
             assert_eq!(strong.push(voiced(f0, energy), "kettle"), TurnMsg::Hold);
         }
+        assert_eq!(strong.push(quiet(80), "kettle"), TurnMsg::Hold);
+        assert_eq!(strong.push(quiet(160), "kettle"), TurnMsg::Hold);
         assert_eq!(
-            strong.push(quiet(80), "kettle"),
+            strong.push(quiet(240), "kettle"),
             TurnMsg::Yield { question: false }
         );
-        assert_eq!(strong.listen(), ListenCue::None);
 
         let mut mild = Scorer::new();
         for (f0, energy) in [
@@ -306,8 +312,9 @@ mod tests {
         }
         assert_eq!(mild.push(quiet(80), "kettle"), TurnMsg::Hold);
         assert_eq!(mild.listen(), ListenCue::ClauseFall);
+        assert_eq!(mild.push(quiet(160), "kettle"), TurnMsg::Hold);
         assert_eq!(
-            mild.push(quiet(160), "kettle"),
+            mild.push(quiet(240), "kettle"),
             TurnMsg::Yield { question: false }
         );
     }
@@ -325,8 +332,9 @@ mod tests {
         }
         assert_eq!(scorer.push(quiet(160), "the kettle and"), TurnMsg::Hold);
         assert_eq!(scorer.listen(), ListenCue::Filler);
+        assert_eq!(scorer.push(quiet(240), "the kettle and"), TurnMsg::Hold);
         assert_eq!(
-            scorer.push(quiet(720), "the kettle and"),
+            scorer.push(quiet(640), "the kettle and"),
             TurnMsg::Yield { question: false }
         );
     }
@@ -343,16 +351,45 @@ mod tests {
         ] {
             assert_eq!(scorer.push(voiced(f0, energy), "where you"), TurnMsg::Hold);
         }
+        assert_eq!(scorer.push(quiet(160), "where you"), TurnMsg::Hold);
         assert_eq!(
-            scorer.push(quiet(80), "where you"),
+            scorer.push(quiet(240), "where you"),
             TurnMsg::Yield { question: true }
         );
-        assert_eq!(scorer.push(quiet(80), "you"), TurnMsg::Hold);
+        assert_eq!(scorer.push(quiet(240), "you"), TurnMsg::Hold);
+        assert_eq!(
+            scorer.push(quiet(640), "you"),
+            TurnMsg::Yield { question: false }
+        );
     }
 
     #[test]
-    fn the_sentence_pause_can_move_inside_the_500_to_700_band() {
+    fn a_flat_sentence_yields_at_the_finished_pause_not_the_filler_hold() {
         let mut scorer = Scorer::new();
+        for (f0, energy) in [
+            (200.0, 8_000.0),
+            (200.0, 8_000.0),
+            (200.0, 8_000.0),
+            (200.0, 8_000.0),
+        ] {
+            scorer.push(voiced(f0, energy), "where is the kettle");
+        }
+        assert_eq!(scorer.push(quiet(160), "where is the kettle"), TurnMsg::Hold);
+        assert_eq!(
+            scorer.push(quiet(240), "where is the kettle"),
+            TurnMsg::Yield { question: false }
+        );
+    }
+
+    #[test]
+    fn the_finished_pause_can_move_from_160_to_720() {
+        let mut scorer = Scorer::new();
+        scorer.set_hold_ms(160);
+        assert_eq!(scorer.finished_pause_ms(), 160);
+        scorer.set_hold_ms(80);
+        assert_eq!(scorer.finished_pause_ms(), 160);
+        scorer.set_hold_ms(900);
+        assert_eq!(scorer.finished_pause_ms(), 720);
         scorer.set_hold_ms(640);
         for (f0, energy) in [
             (200.0, 8_000.0),
@@ -367,5 +404,7 @@ mod tests {
             scorer.push(quiet(640), "where is the kettle"),
             TurnMsg::Yield { question: false }
         );
+        assert_eq!(snap_sentence_ms(200), 240);
+        assert_eq!(snap_sentence_ms(160), 160);
     }
 }

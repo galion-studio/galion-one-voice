@@ -32,6 +32,7 @@ pub use duplex::{
     SENTENCE_PAUSE_MS,
 };
 pub use m2_expressive::{resample_16_to_24, resample_24_to_16};
+pub use eot::snap_sentence_ms;
 pub use measure::{measure, measure_with, Report};
 pub use mouth::{ChunkKind, Mouth, MouthChunk, SpeakChunk, StubMouth};
 pub use partials::{Partials, ScriptedPartials};

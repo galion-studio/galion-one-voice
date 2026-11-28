@@ -5,10 +5,10 @@
 //! The conversational prefix index, when `GALION_PREFIX_INDEX` points at a
 //! built `prefix.fst`, is read on every partial. It supplies P(end of turn)
 //! and a next-word completion. The completion is a draft query only and is
-//! never spoken. `GALION_CONVO_REPLIES` optionally loads partner replies.
-//! The spoken line is [`crate::brain::HorbmMind::turn_heard`]: a strong pack
-//! hit, else a confident knowledge card, else a weaker pack hit, else
-//! exactly `I don't know.`. A missing index stays off.
+//! never spoken. `replies.fst` is not loaded. The spoken line is
+//! [`crate::brain::HorbmMind::turn_heard`]: an exact Galion phrasebook line,
+//! else a confident knowledge card, else exactly `I don't know.`.
+//! A missing prefix index stays off.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -29,7 +29,8 @@ use crate::protocol::{self, dot_json, error_json, turn_json};
 use crate::reply::{Pad, ReplyEngine};
 
 /// Same threshold the prefix hook used on the laptop patch. P(end) at or
-/// above this yields on the next quiet frame.
+/// above this, after the finished quiet, yields. It also starts a prerender
+/// once the partial has two words.
 const EOT_P: f64 = 0.5;
 
 enum Ear {
@@ -82,7 +83,10 @@ impl Note {
 }
 
 enum Kind {
-    Audio { pcm: Vec<i16>, rate: u32 },
+    Audio {
+        pcm: Vec<i16>,
+        rate: u32,
+    },
     /// One finished HTTP take. The shared recognizer must not keep the last line.
     BeginTake,
     EndTake,
@@ -160,42 +164,11 @@ pub fn load_prefix() -> Loaded<Arc<horbm_prefix::PrefixIndex>> {
     }
 }
 
-/// Reply table. Unset, missing, or unreadable stays off.
+/// The reply pack is not a mouth. This does not open `replies.fst`.
 pub fn load_replies() -> Loaded<Arc<horbm_prefix::PrefixReplies>> {
-    let found = crate::optional::find_replies();
-    let Some(path) = found.path.clone() else {
-        eprintln!("convo-replies: off ({})", found.reason);
-        return Loaded {
-            value: None,
-            gate: found,
-        };
-    };
-    let dir = horbm_prefix::replies::reply_dir(&path);
-    match horbm_prefix::PrefixReplies::load(&dir) {
-        Ok(table) => {
-            let reason = format!("loaded {} utterances from {}", table.len(), dir.display());
-            eprintln!("convo-replies: {reason}");
-            Loaded {
-                value: Some(Arc::new(table)),
-                gate: crate::optional::Gate {
-                    state: "on",
-                    reason,
-                    path: Some(dir),
-                },
-            }
-        }
-        Err(err) => {
-            eprintln!("convo-replies: off ({err})");
-            Loaded {
-                value: None,
-                gate: crate::optional::Gate {
-                    state: "off",
-                    reason: err,
-                    path: None,
-                },
-            }
-        }
-    }
+    let gate = crate::optional::find_replies();
+    eprintln!("convo-replies: {}", gate.reason);
+    Loaded { value: None, gate }
 }
 
 fn index_dir(path: &Path) -> PathBuf {
@@ -596,10 +569,17 @@ fn wire_brain(
                 .unwrap_or_else(|err| err.into_inner())
                 .card = Some(id.clone());
         }
-        found.map(|(id, text)| DraftCard {
-            id,
-            text,
-            atomic: false,
+        found.map(|(id, text)| {
+            // draft_line returns the bare phrase key or the card slug.
+            // The spoken source is phrase:<key> or card:<slug>. Both sides
+            // of the prerender use the bare id.
+            let speak = draft_speak_id(&id, &text);
+            let atomic = text.trim() == horbm::UNKNOWN_REPLY;
+            DraftCard {
+                id: speak,
+                text,
+                atomic,
+            }
         })
     });
     let mind_answer = Arc::clone(&mind);
@@ -616,12 +596,7 @@ fn wire_brain(
         match out {
             Ok(out) => {
                 host_answer.on_turn(heard, &out);
-                let id = out
-                    .sources
-                    .iter()
-                    .find_map(|source| source.strip_prefix("card:"))
-                    .unwrap_or("")
-                    .to_string();
+                let id = speak_id(&out.sources, &out.reply);
                 let text = if out.reply.trim().is_empty() {
                     horbm::UNKNOWN_REPLY.to_string()
                 } else {
@@ -678,6 +653,52 @@ fn wire_brain(
             guess,
         }
     });
+}
+
+/// Id the prerender must match. The same string [`crate::brain::HorbmMind::draft_line`]
+/// returns: the phrase key, the card slug, or `unknown`.
+/// `phrase:how are you` and `card:kettle` both lose the prefix.
+/// An empty id is not a match key. The loop keeps a prerender when the id
+/// is empty and the spoken line is the same.
+fn speak_id(sources: &[String], reply: &str) -> String {
+    for source in sources {
+        if let Some(key) = source.strip_prefix("phrase:") {
+            if !key.is_empty() {
+                return key.to_string();
+            }
+        }
+    }
+    for source in sources {
+        if let Some(id) = source.strip_prefix("card:") {
+            if !id.is_empty() {
+                return id.to_string();
+            }
+        }
+    }
+    if reply.trim() == horbm::UNKNOWN_REPLY
+        || sources
+            .iter()
+            .any(|source| source == "honest:unknown" || source.starts_with("honest:"))
+    {
+        return "unknown".to_string();
+    }
+    String::new()
+}
+
+/// Bare id from a draft. `draft_line` already returns the key or the slug.
+/// A prefixed id is stripped so it matches [`speak_id`].
+fn draft_speak_id(id: &str, text: &str) -> String {
+    let bare = id
+        .strip_prefix("phrase:")
+        .or_else(|| id.strip_prefix("card:"))
+        .unwrap_or(id);
+    if bare == "unknown" {
+        return bare.to_string();
+    }
+    if text.trim() == horbm::UNKNOWN_REPLY {
+        return "unknown".to_string();
+    }
+    bare.to_string()
 }
 
 fn open_ear() -> (Ear, &'static str) {
@@ -904,5 +925,36 @@ impl Pipeline for DuplexPipeline {
             knowledge_cards,
             knowledge_dir,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_spoken_id_matches_the_draft_key_or_slug() {
+        assert_eq!(
+            speak_id(&["phrase:how are you".into()], "I'm here."),
+            "how are you"
+        );
+        assert_eq!(
+            speak_id(&["card:kettle".into()], "The kettle is on the hob."),
+            "kettle"
+        );
+        assert_eq!(
+            speak_id(&["honest:unknown".into()], "I don't know."),
+            "unknown"
+        );
+        assert_eq!(speak_id(&["pack".into()], "My name is James"), "");
+        assert_eq!(draft_speak_id("how are you", "I'm here."), "how are you");
+        assert_eq!(draft_speak_id("kettle", "The kettle is on the hob."), "kettle");
+        assert_eq!(draft_speak_id("phrase:how are you", "I'm here."), "how are you");
+        assert_eq!(
+            draft_speak_id("card:kettle", "The kettle is on the hob."),
+            "kettle"
+        );
+        assert_eq!(draft_speak_id("", "I don't know."), "unknown");
+        assert_eq!(draft_speak_id("", "Hi there."), "");
     }
 }

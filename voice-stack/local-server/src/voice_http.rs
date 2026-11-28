@@ -245,6 +245,7 @@ fn product_source(product: &TurnProduct) -> &'static str {
         }
         if let Some(source) = value.get("source").and_then(|item| item.as_str()) {
             return match source {
+                "phrase" => "phrase",
                 "pack" => "pack",
                 "miss" => "miss",
                 _ => "card",
