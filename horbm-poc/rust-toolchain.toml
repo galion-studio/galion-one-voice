@@ -1,0 +1,6 @@
+# CHIMERA's crate is edition 2024, which needs rustc 1.85 or newer.
+# 1.83 (this repo's older default on some machines) cannot compile it.
+
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"

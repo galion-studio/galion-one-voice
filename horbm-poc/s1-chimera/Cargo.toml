@@ -1,0 +1,12 @@
+[package]
+name = "s1-chimera"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "80 ms HORBM body driver over CHIMERA's airway (MIT, Jameson Hodge)"
+
+[dependencies]
+# Jameson Hodge, MIT. https://github.com/jamesondh/chimera-vocal-synth
+# Pinned. Not vendored. The engine is used as published.
+chimera = { git = "https://github.com/jamesondh/chimera-vocal-synth", rev = "68b4bc7b68c33a458ec784f3f58a76672f1c7a19" }
