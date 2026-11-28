@@ -602,7 +602,9 @@ fn wire_brain(
                 } else {
                     out.reply.clone()
                 };
-                let atomic = out.rest.is_empty() || text == horbm::UNKNOWN_REPLY;
+                // A card is not one block. The loop speaks its first sentence
+                // from the prerender and streams the rest. The miss stays one piece.
+                let atomic = spoken_atomic(&out.sources, &text, out.rest.is_empty());
                 *last_turn.lock().unwrap_or_else(|err| err.into_inner()) = Some(out);
                 AnswerLine {
                     id,
@@ -683,6 +685,19 @@ fn speak_id(sources: &[String], reply: &str) -> String {
         return "unknown".to_string();
     }
     String::new()
+}
+
+/// A card is streamed from its first sentence. Marking it atomic would hand
+/// the whole card to the mouth and drop a prerender of that sentence.
+/// The miss stays one piece. A short phrase with nothing after it stays one piece.
+fn spoken_atomic(sources: &[String], reply: &str, rest_empty: bool) -> bool {
+    if reply.trim() == horbm::UNKNOWN_REPLY {
+        return true;
+    }
+    if sources.iter().any(|source| source.starts_with("card:")) {
+        return false;
+    }
+    rest_empty
 }
 
 /// Bare id from a draft. `draft_line` already returns the key or the slug.
@@ -948,13 +963,30 @@ mod tests {
         );
         assert_eq!(speak_id(&["pack".into()], "My name is James"), "");
         assert_eq!(draft_speak_id("how are you", "I'm here."), "how are you");
-        assert_eq!(draft_speak_id("kettle", "The kettle is on the hob."), "kettle");
-        assert_eq!(draft_speak_id("phrase:how are you", "I'm here."), "how are you");
+        assert_eq!(
+            draft_speak_id("kettle", "The kettle is on the hob."),
+            "kettle"
+        );
+        assert_eq!(
+            draft_speak_id("phrase:how are you", "I'm here."),
+            "how are you"
+        );
         assert_eq!(
             draft_speak_id("card:kettle", "The kettle is on the hob."),
             "kettle"
         );
         assert_eq!(draft_speak_id("", "I don't know."), "unknown");
         assert_eq!(draft_speak_id("", "Hi there."), "");
+        assert!(!spoken_atomic(
+            &["card:kettle".into()],
+            "The kettle is hot. It sits on the stove.",
+            true
+        ));
+        assert!(spoken_atomic(
+            &["honest:unknown".into()],
+            "I don't know.",
+            true
+        ));
+        assert!(spoken_atomic(&["phrase:thanks".into()], "Okay.", true));
     }
 }
