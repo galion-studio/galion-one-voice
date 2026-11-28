@@ -112,12 +112,46 @@ pub struct AppState {
     /// `GET /` and `GET /one` stay the Galion One page.
     /// `GET /duplex` serves `duplex.html`. `GET /health` reports `"duplex": true`.
     pub duplex_home: bool,
-    /// `on` when `GALION_PREFIX_INDEX` loaded, otherwise `off`.
+    /// `on` when a prefix index loaded, otherwise `off`.
     pub prefix_index: &'static str,
-    /// `on` when `GALION_CONVO_REPLIES` loaded, otherwise `off`.
+    /// Why the prefix index is on or off.
+    pub prefix_why: String,
+    /// `on` when the reply table loaded, otherwise `off`.
     pub convo_replies: &'static str,
+    /// Why the reply table is on or off.
+    pub convo_why: String,
     /// Utterances in that reply table. Zero when it is off.
     pub convo_replies_count: u64,
+    /// `on` when the small Vosk model directory was found, otherwise `off`.
+    pub vosk: &'static str,
+    /// Why that model is on or off. The live ear name stays in `asr`.
+    pub vosk_why: String,
+}
+
+/// Duplex parts the process resolved at boot. Missing files stay off.
+#[derive(Clone)]
+pub struct OptionalReport {
+    pub prefix_on: bool,
+    pub prefix_why: String,
+    pub convo_on: bool,
+    pub convo_why: String,
+    pub convo_count: u64,
+    pub vosk_on: bool,
+    pub vosk_why: String,
+}
+
+impl OptionalReport {
+    pub fn unused() -> Self {
+        Self {
+            prefix_on: false,
+            prefix_why: "not used on this path".into(),
+            convo_on: false,
+            convo_why: "not used on this path".into(),
+            convo_count: 0,
+            vosk_on: false,
+            vosk_why: "not used on this path".into(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -238,9 +272,7 @@ pub async fn start(
         ttl,
         None,
         false,
-        false,
-        "off",
-        0,
+        OptionalReport::unused(),
     )
     .await
 }
@@ -254,9 +286,7 @@ pub(crate) async fn start_bound(
     ttl: Duration,
     host: Option<Arc<crate::host::HostSession>>,
     duplex_home: bool,
-    prefix_on: bool,
-    convo_replies: &'static str,
-    convo_replies_count: u64,
+    parts: OptionalReport,
 ) -> Result<Running, ServeError> {
     let (listener, bound) = bind_listener(addr).await?;
     let state = app_state(
@@ -267,9 +297,7 @@ pub(crate) async fn start_bound(
         ttl,
         ui_dir.clone(),
         duplex_home,
-        prefix_on,
-        convo_replies,
-        convo_replies_count,
+        parts,
     );
     let app = router(state, ui_dir);
     let stop = Arc::new(Notify::new());
@@ -299,9 +327,7 @@ pub async fn serve_until_ctrl_c(
     ttl: Duration,
     host: Arc<crate::host::HostSession>,
     duplex_home: bool,
-    prefix_on: bool,
-    convo_replies: &'static str,
-    convo_replies_count: u64,
+    parts: OptionalReport,
 ) -> Result<(), ServeError> {
     let running = start_bound(
         addr,
@@ -312,9 +338,7 @@ pub async fn serve_until_ctrl_c(
         ttl,
         Some(Arc::clone(&host)),
         duplex_home,
-        prefix_on,
-        convo_replies,
-        convo_replies_count,
+        parts,
     )
     .await?;
     eprintln!(
@@ -380,9 +404,7 @@ fn app_state(
     ttl: Duration,
     ui: PathBuf,
     duplex_home: bool,
-    prefix_on: bool,
-    convo_replies: &'static str,
-    convo_replies_count: u64,
+    parts: OptionalReport,
 ) -> AppState {
     let http_pipe = Arc::new(Mutex::new((factory)()));
     AppState {
@@ -396,9 +418,13 @@ fn app_state(
         http_pipe,
         stage: crate::voice_http::new_stage(),
         duplex_home,
-        prefix_index: if prefix_on { "on" } else { "off" },
-        convo_replies: if convo_replies == "on" { "on" } else { "off" },
-        convo_replies_count,
+        prefix_index: if parts.prefix_on { "on" } else { "off" },
+        prefix_why: parts.prefix_why,
+        convo_replies: if parts.convo_on { "on" } else { "off" },
+        convo_why: parts.convo_why,
+        convo_replies_count: parts.convo_count,
+        vosk: if parts.vosk_on { "on" } else { "off" },
+        vosk_why: parts.vosk_why,
     }
 }
 
@@ -456,11 +482,16 @@ fn health_json(
     info: &crate::pipeline::PipeInfo,
     duplex: bool,
     prefix_index: &str,
+    prefix_why: &str,
     convo_replies: &str,
+    convo_why: &str,
     convo_replies_count: u64,
+    vosk: &str,
+    vosk_why: &str,
 ) -> String {
     let prefix_index = if prefix_index == "on" { "on" } else { "off" };
     let convo_replies = if convo_replies == "on" { "on" } else { "off" };
+    let vosk = if vosk == "on" { "on" } else { "off" };
     serde_json::json!({
         "ok": true,
         "schema": SCHEMA,
@@ -468,8 +499,12 @@ fn health_json(
         "loopback": true,
         "duplex": duplex,
         "prefix_index": prefix_index,
+        "prefix_index_why": prefix_why,
         "convo_replies": convo_replies,
+        "convo_replies_why": convo_why,
         "convo_replies_count": convo_replies_count,
+        "vosk": vosk,
+        "vosk_why": vosk_why,
         "voice_ref": voice_ref,
         "samantha_ref": voice_ref,
         "vad": info.vad_backend,
@@ -498,8 +533,12 @@ async fn health(State(app): State<AppState>) -> impl IntoResponse {
         &info,
         app.duplex_home,
         app.prefix_index,
+        &app.prefix_why,
         app.convo_replies,
+        &app.convo_why,
         app.convo_replies_count,
+        app.vosk,
+        &app.vosk_why,
     );
     (
         StatusCode::OK,
@@ -1092,14 +1131,22 @@ mod tests {
             },
             false,
             "off",
+            "prefix.fst not found",
             "off",
+            "replies.fst not found",
             0,
+            "off",
+            "small Vosk model not found",
         );
         assert!(piper.contains("\"mouth\":\"piper\""));
         assert!(piper.contains("\"duplex\":false"));
         assert!(piper.contains("\"prefix_index\":\"off\""));
+        assert!(piper.contains("\"prefix_index_why\":\"prefix.fst not found\""));
         assert!(piper.contains("\"convo_replies\":\"off\""));
+        assert!(piper.contains("\"convo_replies_why\":\"replies.fst not found\""));
         assert!(piper.contains("\"convo_replies_count\":0"));
+        assert!(piper.contains("\"vosk\":\"off\""));
+        assert!(piper.contains("\"vosk_why\":\"small Vosk model not found\""));
         assert!(piper.contains("\"mind\":\"horbm\""));
         assert!(piper.contains("\"knowledge_cards\":1506"));
         assert!(piper.contains("\"voice\":\"ljspeech\""));
@@ -1122,13 +1169,21 @@ mod tests {
             },
             true,
             "on",
+            "loaded /index/prefix.fst",
             "on",
+            "loaded 12 utterances",
             12,
+            "on",
+            "model at /models/vosk",
         );
         assert!(s711.contains("\"duplex\":true"));
         assert!(s711.contains("\"prefix_index\":\"on\""));
+        assert!(s711.contains("\"prefix_index_why\":\"loaded /index/prefix.fst\""));
         assert!(s711.contains("\"convo_replies\":\"on\""));
+        assert!(s711.contains("\"convo_replies_why\":\"loaded 12 utterances\""));
         assert!(s711.contains("\"convo_replies_count\":12"));
+        assert!(s711.contains("\"vosk\":\"on\""));
+        assert!(s711.contains("\"vosk_why\":\"model at /models/vosk\""));
         assert!(s711.contains("\"mouth\":\"s711\""));
         assert!(s711.contains("\"voice\":\"s711\""));
         assert!(s711.contains("\"clone\":\"selected\""));

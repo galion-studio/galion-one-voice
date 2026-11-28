@@ -37,7 +37,7 @@ mod voice_http;
 pub use audio::{FRAME_MS, MIC_FRAME_SAMPLES, MIC_RATE, SPEAKER_FRAME_SAMPLES, SPEAKER_RATE};
 pub use bind::{origin_allowed, require_loopback};
 pub use brain::knowledge_dir;
-pub use duplex_mode::{duplex_factory, load_prefix, load_replies};
+pub use duplex_mode::{duplex_factory, load_prefix, load_replies, resolve_vosk, Gate};
 pub use horbm_voice::{EarEvent, TickEvent, BARGE_IN_MAX_MS};
 pub use host::{HostConfig, HostSession, HostSources, TurnLog};
 pub use live::{gated_mouth_factory, live_factory, live_factory_with};
@@ -47,7 +47,8 @@ pub use reply::{
     FakeReply, HorbmAdapter, HorbmBrain, OpenHorbm, Pad, ReplyEngine, TurnOut, UnlinkedBrain,
 };
 pub use server::{
-    serve_until_ctrl_c, session_ttl_from_env, start, RefState, Running, ServeError, Stop,
+    serve_until_ctrl_c, session_ttl_from_env, start, OptionalReport, RefState, Running, ServeError,
+    Stop,
 };
 
 use std::net::SocketAddr;
@@ -74,9 +75,7 @@ pub async fn start_with_host(
         ttl,
         Some(host),
         false,
-        false,
-        "off",
-        0,
+        OptionalReport::unused(),
     )
     .await
 }

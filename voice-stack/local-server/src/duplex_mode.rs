@@ -2,13 +2,16 @@
 // Copyright (c) 2026 Galion Labs
 //! Duplex mic path. One 80 ms tick of `horbm-duplex-poc` per 1 280 samples.
 //!
-//! The conversational prefix index, when `GALION_PREFIX_INDEX` points at a
-//! built `prefix.fst`, is read on every partial. It supplies P(end of turn)
+//! The prefix index and the reply table turn on when their files are present.
+//! An explicit env path wins. Otherwise the server looks under the laptop
+//! index directory, `voice-stack/horbm-prefix/index`, and `horbm-poc/data`.
+//! A set path that is missing stays off. The prefix supplies P(end of turn)
 //! and a next-word completion. The completion is a draft query only and is
-//! never spoken. `GALION_CONVO_REPLIES` optionally loads partner replies.
-//! The spoken line is [`crate::brain::HorbmMind::turn_heard`]: a strong pack
+//! never spoken. Partner replies, when `replies.fst` and `replies.pack`
+//! load, are spoken by [`crate::brain::HorbmMind::turn_heard`]: a strong pack
 //! hit, else a confident knowledge card, else a weaker pack hit, else
-//! exactly `I don't know.`. A missing index stays off.
+//! exactly `I don't know.`. The small Vosk model is the ear. The bigger
+//! lgraph model is used only when `GALION_VOSK_MODEL` points at it.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -42,6 +45,19 @@ impl Partials for Ear {
         match self {
             Ear::Vosk(ear) => ear.push_frame(pcm, t_ms),
             Ear::Silent => String::new(),
+        }
+    }
+
+    fn finish_utterance(&mut self) -> String {
+        match self {
+            Ear::Vosk(ear) => ear.finish_utterance(),
+            Ear::Silent => String::new(),
+        }
+    }
+
+    fn reset(&mut self) {
+        if let Ear::Vosk(ear) = self {
+            ear.reset();
         }
     }
 }
@@ -104,52 +120,195 @@ pub struct DuplexPipeline {
     host: Option<Arc<HostSession>>,
 }
 
-pub fn load_prefix() -> Option<Arc<horbm_prefix::PrefixIndex>> {
-    let raw = std::env::var("GALION_PREFIX_INDEX").unwrap_or_default();
-    let raw = raw.trim();
-    if raw.is_empty() {
-        eprintln!("prefix-index: off (GALION_PREFIX_INDEX not set)");
-        return None;
+/// One optional part. `value` is set only when the files loaded.
+pub struct Gate<T> {
+    pub value: Option<T>,
+    pub why: String,
+}
+
+impl<T> Gate<T> {
+    fn on(value: T, why: impl Into<String>) -> Self {
+        Self {
+            value: Some(value),
+            why: why.into(),
+        }
     }
-    let dir = index_dir(Path::new(raw));
+
+    pub fn off(why: impl Into<String>) -> Self {
+        Self {
+            value: None,
+            why: why.into(),
+        }
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.value.is_some()
+    }
+}
+
+pub fn load_prefix() -> Gate<Arc<horbm_prefix::PrefixIndex>> {
+    let path = match locate_prefix() {
+        Ok(path) => path,
+        Err(why) => {
+            eprintln!("prefix-index: off ({why})");
+            return Gate::off(why);
+        }
+    };
+    let dir = index_dir(&path);
     match horbm_prefix::PrefixIndex::load(&dir) {
         Ok(index) => {
-            eprintln!(
-                "prefix-index: loaded {} (partials only; not a reply table)",
-                dir.join("prefix.fst").display()
-            );
-            Some(Arc::new(index))
+            let why = format!("loaded {}", dir.join("prefix.fst").display());
+            eprintln!("prefix-index: on ({why}; partials only, not a reply table)");
+            Gate::on(Arc::new(index), why)
         }
         Err(err) => {
-            eprintln!("prefix-index: off ({err})");
-            None
+            let why = err;
+            eprintln!("prefix-index: off ({why})");
+            Gate::off(why)
         }
     }
 }
 
-/// Reply table from `GALION_CONVO_REPLIES`. Unset or unreadable stays off.
-pub fn load_replies() -> Option<Arc<horbm_prefix::PrefixReplies>> {
-    let raw = std::env::var("GALION_CONVO_REPLIES").unwrap_or_default();
-    let raw = raw.trim();
-    if raw.is_empty() {
-        eprintln!("convo-replies: off (GALION_CONVO_REPLIES not set)");
-        return None;
-    }
-    let dir = horbm_prefix::replies::reply_dir(Path::new(raw));
+/// Reply table. On when `replies.fst` and `replies.pack` are readable.
+pub fn load_replies() -> Gate<Arc<horbm_prefix::PrefixReplies>> {
+    let path = match locate_replies() {
+        Ok(path) => path,
+        Err(why) => {
+            eprintln!("convo-replies: off ({why})");
+            return Gate::off(why);
+        }
+    };
+    let dir = horbm_prefix::replies::reply_dir(&path);
     match horbm_prefix::PrefixReplies::load(&dir) {
         Ok(table) => {
-            eprintln!(
-                "convo-replies: loaded {} utterances from {}",
-                table.len(),
-                dir.display()
-            );
-            Some(Arc::new(table))
+            let why = format!("loaded {} utterances from {}", table.len(), dir.display());
+            eprintln!("convo-replies: on ({why})");
+            Gate::on(Arc::new(table), why)
         }
         Err(err) => {
             eprintln!("convo-replies: off ({err})");
-            None
+            Gate::off(err)
         }
     }
+}
+
+/// Small Vosk model directory. The lgraph model is not chosen here.
+pub fn resolve_vosk() -> Gate<PathBuf> {
+    match locate_vosk() {
+        Ok(path) => {
+            let why = format!("model at {}", path.display());
+            Gate::on(path, why)
+        }
+        Err(why) => Gate::off(why),
+    }
+}
+
+fn nonempty_env(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|raw| raw.trim().to_string())
+        .filter(|raw| !raw.is_empty())
+}
+
+fn data_roots() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(raw) = nonempty_env("HORBM_DATA") {
+        out.push(PathBuf::from(raw));
+    }
+    out.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../horbm-poc/data"));
+    out
+}
+
+fn prefix_ok(path: &Path) -> bool {
+    if path.is_file() {
+        return path.file_name().and_then(|name| name.to_str()) == Some("prefix.fst");
+    }
+    path.is_dir() && path.join("prefix.fst").is_file()
+}
+
+fn replies_ok(path: &Path) -> bool {
+    let dir = horbm_prefix::replies::reply_dir(path);
+    dir.join("replies.fst").is_file() && dir.join("replies.pack").is_file()
+}
+
+fn vosk_model_ok(path: &Path) -> bool {
+    path.is_dir() && path.join("am/final.mdl").is_file() && path.join("conf/model.conf").is_file()
+}
+
+fn index_candidates() -> Vec<PathBuf> {
+    let mut out = vec![
+        PathBuf::from(horbm_prefix::DEFAULT_INDEX_DIR),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../horbm-prefix/index"),
+    ];
+    for root in data_roots() {
+        out.push(root.join("prefix"));
+    }
+    out
+}
+
+fn locate_prefix() -> Result<PathBuf, String> {
+    if let Some(raw) = nonempty_env("GALION_PREFIX_INDEX") {
+        let path = PathBuf::from(&raw);
+        if prefix_ok(&path) {
+            return Ok(path);
+        }
+        return Err(format!(
+            "GALION_PREFIX_INDEX is set but prefix.fst is missing at {}",
+            path.display()
+        ));
+    }
+    index_candidates()
+        .into_iter()
+        .find(|path| prefix_ok(path))
+        .ok_or_else(|| {
+            "prefix.fst not found. Set GALION_PREFIX_INDEX or build it under horbm-prefix/index or horbm-poc/data/prefix".into()
+        })
+}
+
+fn locate_replies() -> Result<PathBuf, String> {
+    if let Some(raw) = nonempty_env("GALION_CONVO_REPLIES") {
+        let path = PathBuf::from(&raw);
+        if replies_ok(&path) {
+            return Ok(path);
+        }
+        return Err(format!(
+            "GALION_CONVO_REPLIES is set but replies.fst or replies.pack is missing at {}",
+            path.display()
+        ));
+    }
+    index_candidates()
+        .into_iter()
+        .find(|path| replies_ok(path))
+        .ok_or_else(|| {
+            "replies.fst not found. Set GALION_CONVO_REPLIES or build replies next to the prefix index".into()
+        })
+}
+
+fn locate_vosk() -> Result<PathBuf, String> {
+    if let Some(raw) = nonempty_env("GALION_VOSK_MODEL") {
+        let path = PathBuf::from(&raw);
+        if vosk_model_ok(&path) {
+            return Ok(path);
+        }
+        return Err(format!(
+            "GALION_VOSK_MODEL is set but am/final.mdl or conf/model.conf is missing at {}",
+            path.display()
+        ));
+    }
+    if let Ok(path) = galion_sam_asr::find_vosk_model() {
+        return Ok(path);
+    }
+    let name = "vosk-model-small-en-us-0.15";
+    if let Some(path) = data_roots()
+        .into_iter()
+        .map(|root| root.join("asr").join(name))
+        .find(|path| vosk_model_ok(path))
+    {
+        return Ok(path);
+    }
+    Err(format!(
+        "small Vosk model not found. Set GALION_VOSK_MODEL or fetch vosk-model-small-en-us-0.15 under horbm-poc/data/asr. The lgraph model stays off unless GALION_VOSK_MODEL points at it."
+    ))
 }
 
 fn index_dir(path: &Path) -> PathBuf {
@@ -643,18 +802,20 @@ fn sentence_pause_ms() -> u32 {
 }
 
 fn open_ear() -> (Ear, &'static str) {
-    let Ok(dir) = std::env::var("GALION_VOSK_MODEL") else {
-        eprintln!("duplex: vosk off (GALION_VOSK_MODEL not set)");
+    let found = resolve_vosk();
+    let Some(model) = found.value else {
+        eprintln!("duplex: vosk off ({})", found.why);
         return (Ear::Silent, "silent");
     };
-    if dir.trim().is_empty() {
-        eprintln!("duplex: vosk off (GALION_VOSK_MODEL not set)");
-        return (Ear::Silent, "silent");
-    }
-    let lib = std::env::var("GALION_VOSK_LIB").ok();
-    let lib = lib.as_deref().filter(|path| !path.is_empty());
-    match VoskPartials::open(Path::new(dir.trim()), lib.map(Path::new)) {
-        Ok(ear) => (Ear::Vosk(ear), "vosk"),
+    let lib = match nonempty_env("GALION_VOSK_LIB") {
+        Some(raw) => Some(PathBuf::from(raw)),
+        None => galion_sam_asr::find_vosk_lib(),
+    };
+    match VoskPartials::open(&model, lib.as_deref()) {
+        Ok(ear) => {
+            eprintln!("duplex: vosk on ({})", model.display());
+            (Ear::Vosk(ear), "vosk")
+        }
         Err(err) => {
             eprintln!("duplex: vosk off ({err})");
             (Ear::Silent, "silent")

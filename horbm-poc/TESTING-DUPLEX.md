@@ -31,14 +31,17 @@ sh horbm-poc/m1-mouth/scripts/fetch-voice.sh
 
 `GALION_VOSK_MODEL` is the Vosk small-en directory already on the laptop
 (`am/final.mdl` and `conf/model.conf`). That small model stays the
-default. An optional bigger CPU model is `vosk-model-en-us-0.22-lgraph`
-(weights Apache-2.0, permissive; libvosk code Apache-2.0, permissive).
-Fetch it with `sh horbm-poc/scripts/fetch-vosk-lgraph.sh` and point
-`GALION_VOSK_MODEL` at the printed directory. Unset it to keep the small
-model. `GALION_PREFIX_INDEX` is
-`/mnt/g/galion/work/horbm-prefix/index/prefix.fst` when that file is
-present. If it is missing, the server logs `prefix-index: off` and
-still runs.
+default. Unset, the server also looks in `weights/asr` and
+`horbm-poc/data/asr/vosk-model-small-en-us-0.15`. An optional bigger CPU
+model is `vosk-model-en-us-0.22-lgraph` (weights Apache-2.0, permissive;
+libvosk code Apache-2.0, permissive). Fetch it with
+`sh horbm-poc/scripts/fetch-vosk-lgraph.sh` and point `GALION_VOSK_MODEL`
+at the printed directory. It is not chosen automatically.
+`GALION_PREFIX_INDEX` and `GALION_CONVO_REPLIES` turn on when the files
+are present. Unset, the server looks in
+`/mnt/g/galion/work/horbm-prefix/index`, `voice-stack/horbm-prefix/index`,
+and `horbm-poc/data/prefix`. A set path that is missing stays off and
+`/health` says why.
 
 `GALION_EOT_SILENCE_MS` is the sentence pause (default 640, rounded to
 80 ms, clamped to 480–720). A flat line waits that long. A rise or a
@@ -90,9 +93,10 @@ on the test port.
 Exit 0 means the process was stopped with Ctrl-C. Exit 1 means the
 toolchain, an env var, or the build failed, or the server returned an error.
 
-`GET http://127.0.0.1:7882/health` includes `"duplex": true` or `false`,
-`"prefix_index": "on"` or `"off"`, and `"convo_replies": "on"` or `"off"`
-with `"convo_replies_count"`.
+`GET http://127.0.0.1:7882/health` includes `"duplex"`, `"prefix_index"`
+and `"prefix_index_why"`, `"convo_replies"`, `"convo_replies_why"`,
+`"convo_replies_count"`, `"vosk"`, and `"vosk_why"`. `"asr"` is the ear
+that actually opened (`vosk` or `silent`).
 
 ## Smoke, before the mic
 

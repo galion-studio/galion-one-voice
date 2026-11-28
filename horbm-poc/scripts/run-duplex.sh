@@ -6,10 +6,10 @@
 #
 # Required env (no secrets in this file):
 #   GALION_HORBM_KNOWLEDGE   card directory
-#   GALION_VOSK_MODEL        vosk model directory (am/final.mdl, conf/model.conf)
-# Optional:
-#   GALION_PREFIX_INDEX      prefix.fst or its directory. Missing stays off.
-#   GALION_CONVO_REPLIES     replies.fst, replies.pack, or their directory. Unset stays off.
+# Optional. Unset, the server turns each one on when the files are present:
+#   GALION_VOSK_MODEL        small model directory. lgraph only if this points at it.
+#   GALION_PREFIX_INDEX      prefix.fst or its directory.
+#   GALION_CONVO_REPLIES     replies.fst, replies.pack, or their directory.
 #   GALION_VOSK_LIB          libvosk.so
 #   HORBM_DATA               piper/matcha files. Default: horbm-poc/data
 #   GALION_DUPLEX_MOUTH      piper (default), matcha, or stub
@@ -38,8 +38,7 @@ if [ -z "${GALION_HORBM_KNOWLEDGE:-}" ]; then
   exit 1
 fi
 if [ -z "${GALION_VOSK_MODEL:-}" ]; then
-  echo "run-duplex: set GALION_VOSK_MODEL" >&2
-  exit 1
+  echo "run-duplex: GALION_VOSK_MODEL unset. Looking for the small model under data/asr."
 fi
 cd "$ROOT"
 cargo build --release --manifest-path voice-stack/Cargo.toml -p samantha-local-server

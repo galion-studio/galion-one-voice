@@ -18,6 +18,7 @@
      V1 voice pipeline (supersedes the UX-01 "no raw audio leaves the page" note, per Maciej):
        mic level  → POST /mic  {rms,t[,playing]} every ~80 ms (drives the dot, unchanged)
        mic audio  → WS /v1/samantha, 16 kHz frames into the in-process horbm-poc duplex loop.
+                    The duplex open leaves echo cancellation off so barge-in still hears the mic.
                     24 kHz slices play as they arrive. GET /health "duplex":false falls back
                     to POST /turn (16 kHz wav, on-device VAD: 640 ms under the recent speech,
                     or ?eot=500..700). That end is the auto-record. proceedTurn posts the same
@@ -811,14 +812,23 @@ async function enableMic(opts){
   ensureAudio();
   if(productIsOne()) playSound("wake");
   const duplexProbe=probeDuplex();
-  const gum=navigator.mediaDevices.getUserMedia({
-    audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1},
-    video:false
-  });
+  // The gesture opens the mic immediately. Duplex barge-in needs that mic
+  // while the reply plays, so echo cancellation stays off. The /turn fallback
+  // asks for cancellation only after /health says duplex is off.
+  const rawAudio={echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1};
+  const cleanedAudio={echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1};
+  const gum=navigator.mediaDevices.getUserMedia({audio:rawAudio,video:false});
   try{
     const wait=opts.fallbackPreview?Promise.race([gum, timeoutError(LIVE_SESSION_MS)]):gum;
     micStream=await wait;
     if(gen!==voiceGen){ dropStream(micStream); micStream=null; if(micState==="pending"){ micState="off"; syncVoice(); } return; }
+    const useDuplex=await duplexProbe;
+    if(gen!==voiceGen){ dropStream(micStream); micStream=null; if(micState==="pending"){ micState="off"; syncVoice(); } return; }
+    if(!useDuplex){
+      dropStream(micStream);
+      micStream=await navigator.mediaDevices.getUserMedia({audio:cleanedAudio,video:false});
+      if(gen!==voiceGen){ dropStream(micStream); micStream=null; if(micState==="pending"){ micState="off"; syncVoice(); } return; }
+    }
     if(micCtx.state==="suspended") await micCtx.resume();
     stopPreview();
     const src=micCtx.createMediaStreamSource(micStream);
@@ -831,7 +841,6 @@ async function enableMic(opts){
     hideHint();
     showErr("");
     tickMic();
-    const useDuplex=await duplexProbe;
     if(gen!==voiceGen||micState!=="on"){
       if(micState==="on"&&gen!==voiceGen) stopMic();
       return;

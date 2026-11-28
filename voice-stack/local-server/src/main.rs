@@ -9,8 +9,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use samantha_local_server::{
-    duplex_factory, knowledge_dir, live_factory_with, load_prefix, load_replies,
-    serve_until_ctrl_c, session_ttl_from_env, HostConfig, HostSession, RefState,
+    duplex_factory, knowledge_dir, live_factory_with, load_prefix, load_replies, resolve_vosk,
+    serve_until_ctrl_c, session_ttl_from_env, Gate, HostConfig, HostSession, OptionalReport,
+    RefState,
 };
 
 fn main() -> ExitCode {
@@ -45,11 +46,11 @@ fn real_main() -> Result<(), String> {
                      is the previous half-duplex path. --port sets 127.0.0.1:PORT.\n\
                      Binds 127.0.0.1 or ::1. GALION_VOICE_WS overrides the default when --addr is absent.\n\
                      GALION_SAMANTHA_WS is a deprecated alias and logs one warning.\n\
-                     Duplex reads GALION_HORBM_KNOWLEDGE, GALION_VOSK_MODEL, and HORBM_DATA.\n\
-                     GALION_VOSK_MODEL stays the small model unless you point it at another directory.\n\
+                     Duplex reads GALION_HORBM_KNOWLEDGE, the Vosk model, and HORBM_DATA.\n\
+                     GALION_VOSK_MODEL, GALION_PREFIX_INDEX, and GALION_CONVO_REPLIES\n\
+                     turn on when those files are already present. A set path that is\n\
+                     missing stays off. The lgraph Vosk model is not the default.\n\
                      GALION_EOT_SILENCE_MS is the sentence pause (default 640, clamped to 480-720).\n\
-                     GALION_PREFIX_INDEX is optional. A missing index stays off.\n\
-                     GALION_CONVO_REPLIES is optional. Unset, replies stay off.\n\
                      The duplex mouth is Piper unless --mouth or GALION_DUPLEX_MOUTH says otherwise.\n\
                      This binary is built with rustc 1.100.1.\n\
                      GALION_HORBM_PROFILE=dev or --profile dev loads dev.env. Learn and remember\n\
@@ -124,37 +125,56 @@ fn real_main() -> Result<(), String> {
     let host = HostSession::boot(config, knowledge_dir())?;
     eprintln!("{}", host.startup_line());
     let replies = load_replies();
-    let convo_on = replies.is_some();
+    let convo_on = replies.is_on();
     let convo_count = replies
+        .value
         .as_ref()
         .map(|table| table.len() as u64)
         .unwrap_or(0);
-    if replies.is_some() {
+    let convo_why = replies.why.clone();
+    if let Some(table) = replies.value {
         host.mind()
             .lock()
             .unwrap_or_else(|err| err.into_inner())
-            .set_replies(replies);
+            .set_replies(Some(table));
     }
     let duplex = !half_duplex;
-    let mut prefix_on = false;
+    let vosk = resolve_vosk();
+    let prefix = if duplex {
+        load_prefix()
+    } else {
+        Gate::off("half-duplex path does not read the prefix index")
+    };
+    let parts = OptionalReport {
+        prefix_on: prefix.is_on(),
+        prefix_why: prefix.why.clone(),
+        convo_on,
+        convo_why,
+        convo_count,
+        vosk_on: duplex && vosk.is_on(),
+        vosk_why: if duplex {
+            vosk.why.clone()
+        } else {
+            "half-duplex path".into()
+        },
+    };
     let factory = if duplex {
         let kind = horbm_duplex_poc::parse_mouth(&mouth)?;
         if kind == horbm_duplex_poc::MouthKind::Chimera {
             return Err("duplex mouth is piper or matcha".into());
         }
-        let prefix = load_prefix();
-        prefix_on = prefix.is_some();
         eprintln!(
-            "duplex: on mouth={} prefix={} convo={}",
+            "duplex: on mouth={} prefix={} convo={} vosk={}",
             kind.name(),
-            if prefix_on { "on" } else { "off" },
-            if convo_on { "on" } else { "off" }
+            if parts.prefix_on { "on" } else { "off" },
+            if parts.convo_on { "on" } else { "off" },
+            if parts.vosk_on { "on" } else { "off" }
         );
-        duplex_factory(Arc::clone(&host), kind, prefix)
+        duplex_factory(Arc::clone(&host), kind, prefix.value)
     } else {
         eprintln!(
             "duplex: off (half-duplex) convo={}",
-            if convo_on { "on" } else { "off" }
+            if parts.convo_on { "on" } else { "off" }
         );
         live_factory_with(Arc::clone(&host))
     };
@@ -172,9 +192,7 @@ fn real_main() -> Result<(), String> {
             session_ttl_from_env(),
             host,
             duplex,
-            prefix_on,
-            if convo_on { "on" } else { "off" },
-            convo_count,
+            parts,
         ))
         .map_err(|e| e.to_string())
 }
