@@ -83,3 +83,19 @@ Joined from `cursor/m2-expressive-9dc2` (`dce6ea2b`). The crate's own `CREDITS.m
 | cc (build only) | MIT OR Apache-2.0 | none | permissive |
 
 Goldfinch (Flock Speech) suggested the tag names and mood-scaled nonverbals. Its code and voice weights are Apache-2.0 (permissive). Its Vocos weights are MIT (permissive). Its phonemizer and espeak-ng are GPL-3.0 (restrictive) and are not used. No Flock Speech source is copied. Kokoro is not a dependency.
+
+## Barge ear
+
+The duplex tick cancels the PCM it sent, then decides whether the residual is the user. Nothing here is vendored. The Silero file is fetched and gitignored.
+
+| Piece | Code license | Weights license | Grant |
+|---|---|---|---|
+| SpeexDSP, dlopen of `libspeexdsp.so.1`, not vendored. <https://github.com/xiph/speexdsp> | BSD-3-Clause | none | permissive |
+| sherpa-onnx 2.0.3 Silero VAD binding, already linked for the mouth. <https://github.com/k2-fsa/sherpa-onnx> | Apache-2.0 | none in that crate | permissive |
+| ONNX Runtime inside the sherpa CPU library | MIT | none | permissive |
+| Silero VAD v5.1.2 `silero_vad.onnx`, fetched by `scripts/fetch-silero.sh`, not committed. <https://github.com/snakers4/silero-vad> tag v5.1.2. The ONNX file is MIT, confirmed by the maintainer. | MIT | MIT | permissive |
+| Adaptive energy gate, same cuts as `horbm/crates/horbm-voice/src/energy.rs` (floor −60 dB, +12 dB, clamp −48 dB). Inlined so this crate does not link the knowledge diary. | MIT | none | permissive |
+| `vosk-model-small-en-us-0.15` and `vosk-model-en-us-0.22-lgraph`, compared by `scripts/ab-vosk.sh`, not committed | Apache-2.0 | Apache-2.0 | permissive |
+| sherpa streaming Zipformer en 20M, optional in `ab-vosk.sh`, not fetched unless `FETCH_ZIPFORMER=1`. Card <https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17> front matter `license: apache-2.0`. Exported from `desh2608/icefall-asr-librispeech-pruned-transducer-stateless7-streaming-small`. | Apache-2.0 (sherpa-onnx and icefall) | Apache-2.0 (that card) | permissive |
+
+The energy gate is the fallback when SpeexDSP or the Silero file is missing. RMS 200 is not the barge decision. `voice-stack/vad` is the other Silero caller in this repo (MIT code, MIT weights). The duplex tick does not link it: that crate pulls a second ONNX Runtime, and `voice-stack/Cargo.toml` keeps `ort` out of the workspace. sherpa-onnx is already in the process.

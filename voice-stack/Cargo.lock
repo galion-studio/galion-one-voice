@@ -1017,6 +1017,7 @@ dependencies = [
  "m2-expressive",
  "s1-chimera",
  "s2-speak",
+ "sherpa-onnx",
 ]
 
 [[package]]

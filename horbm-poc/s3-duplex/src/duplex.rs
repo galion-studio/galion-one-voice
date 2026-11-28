@@ -5,11 +5,13 @@
 //! The conductor this copies is `horbm-duplex` `tick` and
 //! `galion-conductor` `on_speech`: duck at 80 ms, arm silence when the
 //! next frame would pass 200 ms, stop on the frame that starts at 160 ms.
-//! A listed backchannel does not arm that silence. Energy is enough to
-//! arm it. Waiting for a Vosk partial misses the 160 ms stop. A frame
-//! that matches recent mouth audio is echo and does not arm it.
+//! A listed backchannel does not arm that silence, and only the words that
+//! arrived after she started speaking count. Waiting for a Vosk partial
+//! misses the 160 ms stop. Echo is cancelled before that decision. The
+//! zero-lag correlation is a log, not the decision.
 
 use crate::backchannel::ListenPolicy;
+use crate::barge::BargeEar;
 use crate::eot::{ListenCue, Scorer, TurnMsg};
 use crate::mouth::{ChunkKind, Mouth, SpeakChunk};
 use crate::partials::Partials;
@@ -259,6 +261,7 @@ pub struct Duplex<M, P> {
     mouth: M,
     partials: P,
     ear: Ear,
+    barge: BargeEar,
     scorer: Scorer,
     cards: PrefixIndex,
     nods: ListenPolicy,
@@ -270,6 +273,10 @@ pub struct Duplex<M, P> {
     last_voiced_ms: Option<u64>,
     was_quiet: bool,
     overlap_ms: u32,
+    /// Quiet ticks while she talks. The first one does not clear the barge.
+    barge_quiet: u32,
+    /// Words already on the floor when she started. Only later words can be a nod.
+    talk_partial: Option<String>,
     silence_next: bool,
     onset_ms: Option<u64>,
     t_ms: u64,
@@ -285,9 +292,13 @@ pub struct Duplex<M, P> {
     prefix_hint: PrefixHint,
     log: Vec<Event>,
     /// Mouth frames already handed to the speaker, oldest at `played_i` when full.
+    /// Kept for the zero-lag echo log. The barge ear keeps its own history.
     played: [[i16; FRAME_SAMPLES]; 4],
     played_n: usize,
     played_i: usize,
+    /// Last zero-lag echo guess, and how many frames would have been blocked.
+    echo_log_last: bool,
+    echo_log_frames: u32,
     /// Extra ticks in Talk after the synthesizer has drained, so a barge
     /// that starts as the last chunk plays can still finish.
     talk_tail: u8,
@@ -299,6 +310,7 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
             mouth,
             partials,
             ear: Ear::new(),
+            barge: BargeEar::open(),
             scorer: Scorer::new(),
             cards,
             nods: ListenPolicy::new(),
@@ -310,6 +322,8 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
             last_voiced_ms: None,
             was_quiet: true,
             overlap_ms: 0,
+            barge_quiet: 0,
+            talk_partial: None,
             silence_next: false,
             onset_ms: None,
             t_ms: 0,
@@ -324,8 +338,15 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
             played: [[0; FRAME_SAMPLES]; 4],
             played_n: 0,
             played_i: 0,
+            echo_log_last: false,
+            echo_log_frames: 0,
             talk_tail: 0,
         }
+    }
+
+    /// The tone measure is not a person. Silero would not hear it.
+    pub fn use_energy_gate(&mut self) {
+        self.barge = BargeEar::energy("synthetic tones are not speech");
     }
 
     /// Finished-line pause. Default 240. `GALION_EOT_SILENCE_MS` may set
@@ -351,11 +372,16 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         self.silence_next = false;
         self.onset_ms = None;
         self.overlap_ms = 0;
+        self.barge_quiet = 0;
+        self.talk_partial = None;
+        self.barge.reset_take();
         self.talk_tail = 0;
         self.prefix_hint = PrefixHint::none();
         self.played = [[0; FRAME_SAMPLES]; 4];
         self.played_n = 0;
         self.played_i = 0;
+        self.echo_log_last = false;
+        self.echo_log_frames = 0;
     }
 
     /// Drop the hypothesis even when this take never yielded.
@@ -400,6 +426,11 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         self.silence_next = false;
         self.onset_ms = None;
         self.overlap_ms = 0;
+        self.barge_quiet = 0;
+        self.talk_partial = None;
+        self.barge.reset_take();
+        self.echo_log_last = false;
+        self.echo_log_frames = 0;
     }
 
     /// Matcha and Piper pass [`SpeechCut::Clause`]. CHIMERA and the stub
@@ -508,15 +539,17 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         let mut out = [0i16; FRAME_SAMPLES];
         self.apply_barge(t_ms);
 
-        // Speaker echo is the mouth we just played, come back through the
-        // mic. It must not become a new turn or a barge. The user's own
-        // voice does not match that buffer, so it still reaches the ear.
+        // Zero-lag correlation cannot see a speaker delay. It is logged and
+        // does not blank the mic or arm the barge.
         let echo = playback_echo(&self.played, self.played_n, self.played_i, pcm);
-        let silent = [0i16; FRAME_SAMPLES];
-        let ear_pcm: &[i16] = if echo { &silent } else { pcm };
-        let cue = self.ear.hear(ear_pcm);
-        let partial = self.partials.push_frame(ear_pcm, t_ms);
-        let user_voiced = !echo && frame_rms(pcm) >= crate::prosody::VOICE_RMS;
+        self.echo_log_last = echo;
+        if echo {
+            self.echo_log_frames = self.echo_log_frames.saturating_add(1);
+        }
+        let heard = self.barge.hear(pcm);
+        let cue = self.ear.hear(&heard.residual);
+        let partial = self.partials.push_frame(&heard.residual, t_ms);
+        let user_voiced = heard.user_voiced;
         if partial != self.last_partial {
             self.last_partial = partial.clone();
             if !partial.is_empty() {
@@ -559,6 +592,7 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         }
         self.note_audio(t_ms);
         self.note_played(&out);
+        self.barge.note_sent(&out);
         self.t_ms = t_ms.saturating_add(u64::from(FRAME_MS));
         Ok(FrameOut { t_ms, pcm: out })
     }
@@ -590,26 +624,42 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
             .unwrap_or(0);
         self.onset_ms = None;
         self.overlap_ms = 0;
+        self.barge_quiet = 0;
+        self.talk_partial = None;
         self.talk_tail = 0;
         self.push(Event::BargeIn { t_ms, stop_ms });
     }
 
+    /// Last zero-lag echo guess, and how many frames would have been blocked.
+    /// The barge ear does not read this.
+    pub fn echo_log(&self) -> (bool, u32) {
+        (self.echo_log_last, self.echo_log_frames)
+    }
+
     fn on_talk(&mut self, t_ms: u64, voiced: bool, partial: &str, out: &mut [i16; FRAME_SAMPLES]) {
         // A partial from the small Vosk model arrives after the 160 ms
-        // stop. Energy arms the barge. "yeah" and the other listed nods
-        // still do not.
-        let interrupt = voiced && !is_backchannel(partial);
+        // stop. The barge ear arms this. "yeah" and the other listed nods
+        // still do not, and only when those words are new.
+        let added = new_words(self.talk_partial.as_deref().unwrap_or(""), partial);
+        let nod = !added.is_empty() && is_backchannel(&added);
+        let interrupt = voiced && !nod;
         if interrupt {
             if self.onset_ms.is_none() {
                 self.onset_ms = Some(t_ms);
             }
+            self.barge_quiet = 0;
             self.overlap_ms = self.overlap_ms.saturating_add(FRAME_MS);
             if self.overlap_ms.saturating_add(FRAME_MS) > BARGE_LOCK_MS {
                 self.silence_next = true;
             }
         } else if !voiced && !self.silence_next {
-            self.overlap_ms = 0;
-            self.onset_ms = None;
+            // One quiet tick is a syllable dip. The next one clears the run.
+            self.barge_quiet = self.barge_quiet.saturating_add(1);
+            if self.barge_quiet > 1 {
+                self.overlap_ms = 0;
+                self.onset_ms = None;
+                self.barge_quiet = 0;
+            }
         }
         let (rest, index, left) = match &self.floor {
             Floor::Talk(talk) => (talk.rest.clone(), talk.index, talk.left),
@@ -625,6 +675,7 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
                 if self.talk_tail >= 2 {
                     self.floor = Floor::Listen;
                     self.talk_tail = 0;
+                    self.talk_partial = None;
                     return;
                 }
             }
@@ -633,6 +684,7 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         }
         if left == 0 {
             self.floor = Floor::Listen;
+            self.talk_partial = None;
             return;
         }
         let mut chunk = self.mouth.speak_chunk(SpeakChunk {
@@ -651,6 +703,7 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
             talk.left = talk.left.saturating_sub(1);
             if talk.left == 0 {
                 self.floor = Floor::Listen;
+                self.talk_partial = None;
             }
         }
     }
@@ -916,7 +969,10 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         };
         if left == 0 {
             self.floor = Floor::Listen;
+            self.talk_partial = None;
         } else {
+            self.talk_partial = Some(heard.to_string());
+            self.barge_quiet = 0;
             self.floor = Floor::Talk(Talk {
                 rest,
                 index: 1,
@@ -924,6 +980,38 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
             });
         }
     }
+}
+
+fn new_words(baseline: &str, current: &str) -> String {
+    let cur = words(current);
+    if cur.is_empty() {
+        return String::new();
+    }
+    let base = words(baseline);
+    if !base.is_empty() && cur.len() >= base.len() && cur[..base.len()] == base[..] {
+        return cur[base.len()..].join(" ");
+    }
+    if base.is_empty() {
+        return cur.join(" ");
+    }
+    // The recognizer reset, or the line was replaced. The whole line is new.
+    cur.join(" ")
+}
+
+fn words(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '\'' {
+            cur.push(ch.to_ascii_lowercase());
+        } else if !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
 }
 
 /// Speech samples only. An audible frame before the worker has speech is a
@@ -967,14 +1055,9 @@ fn norm_corr(mic: &[i16], far: &[i16]) -> f32 {
     (dot / (aa.sqrt() * bb.sqrt())) as f32
 }
 
-/// True when this mic frame is the mouth we already played.
-/// A copy correlates. A different voice does not, and that voice can barge.
-fn playback_echo(
-    played: &[[i16; FRAME_SAMPLES]; 4],
-    n: usize,
-    next: usize,
-    mic: &[i16],
-) -> bool {
+/// True when this mic frame matches a mouth frame with no delay.
+/// A speaker is late, so the live tick only logs this. It does not decide.
+fn playback_echo(played: &[[i16; FRAME_SAMPLES]; 4], n: usize, next: usize, mic: &[i16]) -> bool {
     if n == 0 || frame_rms(mic) < crate::prosody::VOICE_RMS {
         return false;
     }
@@ -1271,6 +1354,82 @@ mod tests {
         fill_tone(&mut mic, 310.0, 8_000, &mut phase);
         assert!(!playback_echo(&played, 4, 0, &mic));
         assert!(!playback_echo(&played, 0, 0, &mic));
+    }
+
+    #[test]
+    fn one_quiet_frame_does_not_drop_the_barge() {
+        let mut pcm = Vec::new();
+        let mut phase = 0.0f32;
+        for (hz, amp) in strong_tail() {
+            let mut frame = [0i16; FRAME_SAMPLES];
+            fill_tone(&mut frame, hz, amp, &mut phase);
+            pcm.push(frame);
+        }
+        pcm.push([0i16; FRAME_SAMPLES]);
+        let barge_at = pcm.len();
+        let pattern = [8_000i16, 0, 8_000, 8_000];
+        for amp in pattern {
+            let mut frame = [0i16; FRAME_SAMPLES];
+            if amp > 0 {
+                fill_tone(&mut frame, 310.0, amp, &mut phase);
+            }
+            pcm.push(frame);
+        }
+        let mut cues = vec![(0, "where is the kettle".into())];
+        cues.push((barge_at as u64 * u64::from(FRAME_MS), String::new()));
+        let mut duplex = Duplex::new(
+            StubMouth::new(),
+            ScriptedPartials::new(cues),
+            PrefixIndex::fixture(),
+        );
+        duplex.set_finish(true);
+        for frame in &pcm {
+            duplex.tick(frame).unwrap();
+        }
+        let stops: Vec<u64> = duplex
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                Event::BargeIn { stop_ms, .. } => Some(*stop_ms),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(stops, vec![240], "events {}", duplex.jsonl());
+    }
+
+    #[test]
+    fn an_old_okay_does_not_block_a_new_loud_interrupt() {
+        let mut pcm = Vec::new();
+        let mut phase = 0.0f32;
+        for (hz, amp) in strong_tail() {
+            let mut frame = [0i16; FRAME_SAMPLES];
+            fill_tone(&mut frame, hz, amp, &mut phase);
+            pcm.push(frame);
+        }
+        pcm.push([0i16; FRAME_SAMPLES]);
+        for _ in 0..4 {
+            let mut frame = [0i16; FRAME_SAMPLES];
+            fill_tone(&mut frame, 310.0, 8_000, &mut phase);
+            pcm.push(frame);
+        }
+        let mut duplex = Duplex::new(
+            StubMouth::new(),
+            ScriptedPartials::new(vec![(0, "okay".into())]),
+            PrefixIndex::fixture(),
+        );
+        duplex.set_finish(true);
+        for frame in &pcm {
+            duplex.tick(frame).unwrap();
+        }
+        let stops: Vec<u64> = duplex
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                Event::BargeIn { stop_ms, .. } => Some(*stop_ms),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(stops, vec![160], "events {}", duplex.jsonl());
     }
 
     #[test]

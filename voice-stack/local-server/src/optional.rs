@@ -221,6 +221,7 @@ pub fn report(facts: &Facts<'_>) -> Vec<Part> {
     ));
     parts.push(clone_part(facts.duplex, facts.mouth));
     parts.push(silero_part(facts.duplex));
+    parts.push(barge_part());
     parts.push(Part::new(
         "learn",
         if facts.learn_on { "on" } else { "off" },
@@ -428,12 +429,17 @@ fn clone_part(duplex: bool, mouth: &str) -> Part {
     }
 }
 
+fn barge_part() -> Part {
+    let status = horbm_duplex_poc::detector_status();
+    Part::new("barge_ear", "on", status.reason)
+}
+
 fn silero_part(duplex: bool) -> Part {
     if duplex {
         return Part::new(
             "silero_vad",
             "off",
-            "duplex ends the turn in-process; GALION_VAD_BIN is the half-duplex child",
+            "half-duplex child is off; duplex reports barge_ear",
         );
     }
     match nonempty_var("GALION_VAD_BIN") {
