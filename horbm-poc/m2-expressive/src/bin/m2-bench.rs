@@ -48,8 +48,8 @@ fn main() {
     println!("threads: 1 (this process does not spawn workers)");
     println!("sample_rate_hz: {SAMPLE_RATE_HZ}");
     println!("chunk_samples: {CHUNK_SAMPLES}");
-    println!("f0_sent_to_chimera: no");
-    println!("f0_note: the score carries an F0 contour; BodyFrame has no pitch, so ChimeraMouth keeps the male default 110 Hz");
+    println!("f0_sent_to_chimera: yes (ScoreFrame.f0_hz is copied onto BodyFrame.f0_hz)");
+    println!("f0_note: a breath score uses 0 Hz, and s1 maps that to the male default 110 Hz. A laugh score sets its own f0.");
 
     let mut missed = false;
     let mood = Mood::new(0.5);
