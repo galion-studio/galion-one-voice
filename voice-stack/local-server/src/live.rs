@@ -927,7 +927,18 @@ impl Pipeline for LivePipeline {
             vad_ready: self.vad_ready,
             knowledge_cards,
             knowledge_dir,
+            asr_detail: String::new(),
+            matcha: String::new(),
+            matcha_detail: String::new(),
+            barge_in: String::new(),
+            barge_in_detail: String::new(),
         }
+        .with_voice_flags(
+            mouth.mouth(),
+            false,
+            "half-duplex path; the duplex barge gate is not running",
+            half_duplex_asr(self.ear_name),
+        )
     }
 }
 
@@ -1496,7 +1507,18 @@ impl Pipeline for GatedPipeline {
             vad_ready: true,
             knowledge_cards: 0,
             knowledge_dir: String::new(),
+            asr_detail: String::new(),
+            matcha: String::new(),
+            matcha_detail: String::new(),
+            barge_in: String::new(),
+            barge_in_detail: String::new(),
         }
+        .with_voice_flags(
+            self.mouth.mouth(),
+            false,
+            "half-duplex path; the duplex barge gate is not running",
+            "off (gated mouth has no ear)".into(),
+        )
     }
 }
 
@@ -1506,6 +1528,16 @@ pub fn gated_mouth_factory(
     gate: Arc<galion_sam_orch::voice_traits::WaitGate>,
 ) -> Arc<dyn Fn() -> Box<dyn Pipeline> + Send + Sync> {
     Arc::new(move || Box::new(GatedPipeline::new(Arc::clone(&gate))))
+}
+
+fn half_duplex_asr(name: &str) -> String {
+    if name == "vosk" {
+        return crate::optional::locate_vosk().detail;
+    }
+    if name == "missing" {
+        return "off (Vosk model or library missing)".into();
+    }
+    format!("off ({name})")
 }
 
 fn open_vad() -> OpenVad {

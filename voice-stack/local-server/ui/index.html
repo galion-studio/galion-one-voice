@@ -811,8 +811,11 @@ async function enableMic(opts){
   ensureAudio();
   if(productIsOne()) playSound("wake");
   const duplexProbe=probeDuplex();
+  // Browser echo cancellation and noise suppression duck the mic while the
+  // reply plays, so the server never saw energy and barge-in did not fire.
+  // The server drops a frame that matches the mouth it just played.
   const gum=navigator.mediaDevices.getUserMedia({
-    audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1},
+    audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1},
     video:false
   });
   try{

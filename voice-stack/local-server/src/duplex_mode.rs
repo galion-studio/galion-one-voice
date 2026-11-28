@@ -83,7 +83,10 @@ impl Note {
 }
 
 enum Kind {
-    Audio { pcm: Vec<i16>, rate: u32 },
+    Audio {
+        pcm: Vec<i16>,
+        rate: u32,
+    },
     /// One finished HTTP take. The shared recognizer must not keep the last line.
     BeginTake,
     EndTake,
@@ -103,6 +106,7 @@ struct TickOut {
 
 struct Booted {
     ear_name: &'static str,
+    asr_detail: String,
     jobs: Sender<Job>,
 }
 
@@ -113,6 +117,7 @@ pub struct DuplexPipeline {
     phase: &'static str,
     level: f32,
     ear_name: &'static str,
+    asr_detail: String,
     mouth_name: &'static str,
     mind: Arc<Mutex<HorbmMind>>,
     host: Option<Arc<HostSession>>,
@@ -216,12 +221,14 @@ impl DuplexPipeline {
                 phase: "idle",
                 level: 0.0,
                 ear_name: booted.ear_name,
+                asr_detail: booted.asr_detail,
                 mouth_name: mouth.name(),
                 mind,
                 host: Some(host),
             },
             (Some(join), Some(Err(err))) => {
                 eprintln!("duplex: {err}");
+                let asr_detail = format!("off (duplex did not boot: {err})");
                 Self {
                     jobs: None,
                     join: Some(join),
@@ -229,6 +236,7 @@ impl DuplexPipeline {
                     phase: "idle",
                     level: 0.0,
                     ear_name: "silent",
+                    asr_detail,
                     mouth_name: mouth.name(),
                     mind,
                     host: Some(host),
@@ -241,6 +249,7 @@ impl DuplexPipeline {
                 phase: "idle",
                 level: 0.0,
                 ear_name: "silent",
+                asr_detail: "off (duplex did not boot: duplex-boot-timeout)".into(),
                 mouth_name: mouth.name(),
                 mind,
                 host: Some(host),
@@ -252,6 +261,7 @@ impl DuplexPipeline {
                 phase: "idle",
                 level: 0.0,
                 ear_name: "silent",
+                asr_detail: "off (duplex did not boot: duplex-thread)".into(),
                 mouth_name: mouth.name(),
                 mind,
                 host: Some(host),
@@ -359,7 +369,7 @@ fn thread_main(
         }
     };
     horbm_duplex_poc::cap_blas_threads();
-    let (ear, ear_name) = open_ear();
+    let (ear, ear_name, asr_detail) = open_ear();
     let mind = host.mind();
     let mut duplex = Duplex::new(mouth, ear, horbm_duplex_poc::PrefixIndex::build(Vec::new()));
     duplex.set_cut(mouth_kind.cut());
@@ -384,6 +394,7 @@ fn thread_main(
     if boot
         .send(Ok(Booted {
             ear_name,
+            asr_detail,
             jobs: job_tx,
         }))
         .is_err()
@@ -650,28 +661,30 @@ fn wire_brain(
 
 fn sentence_pause_ms() -> u32 {
     let raw = std::env::var("GALION_EOT_SILENCE_MS").unwrap_or_default();
-    let parsed: u32 = raw.trim().parse().unwrap_or(horbm_duplex_poc::SENTENCE_PAUSE_MS);
+    let parsed: u32 = raw
+        .trim()
+        .parse()
+        .unwrap_or(horbm_duplex_poc::SENTENCE_PAUSE_MS);
     let grid = horbm_duplex_poc::FRAME_MS;
     let snapped = ((parsed.saturating_add(grid / 2)) / grid) * grid;
     snapped.clamp(480, 720)
 }
 
-fn open_ear() -> (Ear, &'static str) {
-    let Ok(dir) = std::env::var("GALION_VOSK_MODEL") else {
-        eprintln!("duplex: vosk off (GALION_VOSK_MODEL not set)");
-        return (Ear::Silent, "silent");
+fn open_ear() -> (Ear, &'static str, String) {
+    let found = crate::optional::locate_vosk();
+    let Some(dir) = found.model else {
+        eprintln!("duplex: vosk {}", found.detail);
+        return (Ear::Silent, "silent", found.detail);
     };
-    if dir.trim().is_empty() {
-        eprintln!("duplex: vosk off (GALION_VOSK_MODEL not set)");
-        return (Ear::Silent, "silent");
-    }
-    let lib = std::env::var("GALION_VOSK_LIB").ok();
-    let lib = lib.as_deref().filter(|path| !path.is_empty());
-    match VoskPartials::open(Path::new(dir.trim()), lib.map(Path::new)) {
-        Ok(ear) => (Ear::Vosk(ear), "vosk"),
+    match VoskPartials::open(&dir, found.lib.as_deref()) {
+        Ok(ear) => {
+            eprintln!("duplex: vosk {}", found.detail);
+            (Ear::Vosk(ear), "vosk", found.detail)
+        }
         Err(err) => {
-            eprintln!("duplex: vosk off ({err})");
-            (Ear::Silent, "silent")
+            let detail = format!("off ({err})");
+            eprintln!("duplex: vosk {detail}");
+            (Ear::Silent, "silent", detail)
         }
     }
 }
@@ -882,6 +895,17 @@ impl Pipeline for DuplexPipeline {
             vad_ready: self.err.is_none(),
             knowledge_cards,
             knowledge_dir,
+            asr_detail: String::new(),
+            matcha: String::new(),
+            matcha_detail: String::new(),
+            barge_in: String::new(),
+            barge_in_detail: String::new(),
         }
+        .with_voice_flags(
+            self.mouth_name,
+            self.err.is_none(),
+            "duplex did not boot",
+            self.asr_detail.clone(),
+        )
     }
 }

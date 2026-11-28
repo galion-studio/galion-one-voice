@@ -482,6 +482,11 @@ fn health_json(
         "mind": info.mind,
         "knowledge_cards": info.knowledge_cards,
         "knowledge_dir": info.knowledge_dir,
+        "asr_detail": info.asr_detail,
+        "matcha": info.matcha,
+        "matcha_detail": info.matcha_detail,
+        "barge_in": info.barge_in,
+        "barge_in_detail": info.barge_in_detail,
     })
     .to_string()
 }
@@ -1089,6 +1094,11 @@ mod tests {
                 vad_ready: true,
                 knowledge_cards: 1506,
                 knowledge_dir: "knowledge".into(),
+                asr_detail: "off (no Vosk model)".into(),
+                matcha: "off".into(),
+                matcha_detail: "off (matcha files missing)".into(),
+                barge_in: "off".into(),
+                barge_in_detail: "off (half-duplex path)".into(),
             },
             false,
             "off",
@@ -1105,6 +1115,9 @@ mod tests {
         assert!(piper.contains("\"voice\":\"ljspeech\""));
         assert!(piper.contains("\"clone\":\"cpu-not-realtime\""));
         assert!(piper.contains("\"ok\":true"));
+        assert!(piper.contains("\"asr_detail\":\"off (no Vosk model)\""));
+        assert!(piper.contains("\"matcha\":\"off\""));
+        assert!(piper.contains("\"barge_in\":\"off\""));
         let s711 = health_json(
             "127.0.0.1:7881",
             "set",
@@ -1119,6 +1132,11 @@ mod tests {
                 vad_ready: true,
                 knowledge_cards: 1,
                 knowledge_dir: "knowledge".into(),
+                asr_detail: "on (auto /models/vosk)".into(),
+                matcha: "on".into(),
+                matcha_detail: "on (matcha files present)".into(),
+                barge_in: "on".into(),
+                barge_in_detail: "on (duplex barge gate)".into(),
             },
             true,
             "on",
@@ -1129,6 +1147,9 @@ mod tests {
         assert!(s711.contains("\"prefix_index\":\"on\""));
         assert!(s711.contains("\"convo_replies\":\"on\""));
         assert!(s711.contains("\"convo_replies_count\":12"));
+        assert!(s711.contains("\"asr_detail\":\"on (auto /models/vosk)\""));
+        assert!(s711.contains("\"matcha\":\"on\""));
+        assert!(s711.contains("\"barge_in\":\"on\""));
         assert!(s711.contains("\"mouth\":\"s711\""));
         assert!(s711.contains("\"voice\":\"s711\""));
         assert!(s711.contains("\"clone\":\"selected\""));

@@ -6,13 +6,15 @@
 #
 # Required env (no secrets in this file):
 #   GALION_HORBM_KNOWLEDGE   card directory
-#   GALION_VOSK_MODEL        vosk model directory (am/final.mdl, conf/model.conf)
 # Optional:
+#   GALION_VOSK_MODEL        vosk model directory. Unset: the server uses the
+#                            small model when it is on disk, else lgraph.
 #   GALION_PREFIX_INDEX      prefix.fst or its directory. Missing stays off.
 #   GALION_CONVO_REPLIES     replies.fst, replies.pack, or their directory. Unset stays off.
 #   GALION_VOSK_LIB          libvosk.so
 #   HORBM_DATA               piper/matcha files. Default: horbm-poc/data
-#   GALION_DUPLEX_MOUTH      piper (default), matcha, or stub
+#   GALION_DUPLEX_MOUTH      piper, matcha, or stub. Unset: piper if those
+#                            files exist, else matcha if those files exist.
 #   RUSTUP_HOME              default /opt/galion/rustup
 #
 # rustc 1.100.1. CHIMERA in the duplex crate is edition 2024.
@@ -38,8 +40,7 @@ if [ -z "${GALION_HORBM_KNOWLEDGE:-}" ]; then
   exit 1
 fi
 if [ -z "${GALION_VOSK_MODEL:-}" ]; then
-  echo "run-duplex: set GALION_VOSK_MODEL" >&2
-  exit 1
+  echo "run-duplex: GALION_VOSK_MODEL unset; samantha-local will use a model on disk or stay silent"
 fi
 cd "$ROOT"
 cargo build --release --manifest-path voice-stack/Cargo.toml -p samantha-local-server

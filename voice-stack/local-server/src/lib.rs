@@ -28,6 +28,7 @@ mod host;
 mod live;
 mod mouth;
 mod native;
+mod optional;
 pub mod pipeline;
 pub mod protocol;
 pub mod reply;
@@ -42,6 +43,7 @@ pub use horbm_voice::{EarEvent, TickEvent, BARGE_IN_MAX_MS};
 pub use host::{HostConfig, HostSession, HostSources, TurnLog};
 pub use live::{gated_mouth_factory, live_factory, live_factory_with};
 pub use native::{NativeSession, BOOT_BRAIN, BOOT_MOUTH_DEVICE};
+pub use optional::{default_duplex_mouth, voice_files_status, VoiceStatus};
 pub use pipeline::{unlinked_factory, FakePipeline, PipeInfo, Pipeline, TurnProduct};
 pub use reply::{
     FakeReply, HorbmAdapter, HorbmBrain, OpenHorbm, Pad, ReplyEngine, TurnOut, UnlinkedBrain,

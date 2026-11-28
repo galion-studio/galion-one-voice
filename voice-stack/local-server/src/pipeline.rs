@@ -60,6 +60,34 @@ pub struct PipeInfo {
     pub knowledge_cards: usize,
     /// Directory those clauses were read from. Empty when none was opened.
     pub knowledge_dir: String,
+    /// `on (...)` or `off (...)`. Why the ear is or is not Vosk.
+    pub asr_detail: String,
+    /// `on` when this pipe's mouth is Matcha and the files opened, else `off`.
+    pub matcha: String,
+    /// Why Matcha is or is not the mouth.
+    pub matcha_detail: String,
+    /// `on` when this pipe runs the duplex barge gate.
+    pub barge_in: String,
+    /// Why barge-in is or is not armed.
+    pub barge_in_detail: String,
+}
+
+impl PipeInfo {
+    pub(crate) fn with_voice_flags(
+        mut self,
+        mouth: &str,
+        barge_on: bool,
+        barge_off_why: &str,
+        asr_detail: String,
+    ) -> Self {
+        let flags = crate::optional::flags(mouth, barge_on, barge_off_why, asr_detail);
+        self.asr_detail = flags.asr_detail;
+        self.matcha = flags.matcha;
+        self.matcha_detail = flags.matcha_detail;
+        self.barge_in = flags.barge_in;
+        self.barge_in_detail = flags.barge_in_detail;
+        self
+    }
 }
 
 #[derive(Debug)]
@@ -467,7 +495,18 @@ impl<R: ReplyEngine> Pipeline for FakePipeline<R> {
             vad_ready: true,
             knowledge_cards: 0,
             knowledge_dir: String::new(),
+            asr_detail: String::new(),
+            matcha: String::new(),
+            matcha_detail: String::new(),
+            barge_in: String::new(),
+            barge_in_detail: String::new(),
         }
+        .with_voice_flags(
+            "hold",
+            false,
+            "half-duplex path; the duplex barge gate is not running",
+            "off (scripted ear)".into(),
+        )
     }
 }
 

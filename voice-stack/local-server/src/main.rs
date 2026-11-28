@@ -31,7 +31,12 @@ fn real_main() -> Result<(), String> {
         .unwrap_or_else(|| "ui".into());
     let mut cli_dev = false;
     let mut half_duplex = false;
-    let mut mouth = std::env::var("GALION_DUPLEX_MOUTH").unwrap_or_else(|_| "piper".into());
+    let env_mouth = std::env::var("GALION_DUPLEX_MOUTH")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let mut mouth_explicit = env_mouth.is_some();
+    let mut mouth = env_mouth.unwrap_or_else(|| "piper".into());
     let mut addr_set = false;
     let mut port: Option<u16> = None;
     let mut args = std::env::args().skip(1);
@@ -46,11 +51,14 @@ fn real_main() -> Result<(), String> {
                      Binds 127.0.0.1 or ::1. GALION_VOICE_WS overrides the default when --addr is absent.\n\
                      GALION_SAMANTHA_WS is a deprecated alias and logs one warning.\n\
                      Duplex reads GALION_HORBM_KNOWLEDGE, GALION_VOSK_MODEL, and HORBM_DATA.\n\
-                     GALION_VOSK_MODEL stays the small model unless you point it at another directory.\n\
+                     GALION_VOSK_MODEL wins when set. Unset, the small model is used when it is on disk.\n\
+                     The lgraph model is used only when the small model is absent.\n\
                      GALION_EOT_SILENCE_MS is the sentence pause (default 640, clamped to 480-720).\n\
                      GALION_PREFIX_INDEX is optional. A missing index stays off.\n\
                      GALION_CONVO_REPLIES is optional. Unset, replies stay off.\n\
-                     The duplex mouth is Piper unless --mouth or GALION_DUPLEX_MOUTH says otherwise.\n\
+                     The duplex mouth is Piper when those files are present. Matcha is used only when\n\
+                     the Piper files are missing and the Matcha files are present, or when --mouth\n\
+                     or GALION_DUPLEX_MOUTH names it. GET /health reports asr_detail, matcha, and barge_in.\n\
                      This binary is built with rustc 1.100.1.\n\
                      GALION_HORBM_PROFILE=dev or --profile dev loads dev.env. Learn and remember\n\
                      then default to grant unless the operator set a value. Outside that profile\n\
@@ -88,6 +96,7 @@ fn real_main() -> Result<(), String> {
                 mouth = args
                     .next()
                     .ok_or_else(|| "--mouth needs piper, matcha, or stub".to_string())?;
+                mouth_explicit = true;
             }
             "--half-duplex" => half_duplex = true,
             "--duplex" => half_duplex = false,
@@ -138,6 +147,17 @@ fn real_main() -> Result<(), String> {
     let duplex = !half_duplex;
     let mut prefix_on = false;
     let factory = if duplex {
+        if !mouth_explicit {
+            let status = samantha_local_server::voice_files_status();
+            let picked = samantha_local_server::default_duplex_mouth(&status);
+            if picked == "matcha" {
+                eprintln!(
+                    "duplex mouth: matcha (piper files missing under {}, matcha files present)",
+                    status.data.display()
+                );
+            }
+            mouth = picked.to_string();
+        }
         let kind = horbm_duplex_poc::parse_mouth(&mouth)?;
         if kind == horbm_duplex_poc::MouthKind::Chimera {
             return Err("duplex mouth is piper or matcha".into());
