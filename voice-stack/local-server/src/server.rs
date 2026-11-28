@@ -108,7 +108,8 @@ pub struct AppState {
     pub ui: PathBuf,
     pub http_pipe: Arc<Mutex<Box<dyn crate::pipeline::Pipeline>>>,
     pub stage: crate::voice_http::SharedStage,
-    /// When set, `/` is the duplex mic page.
+    /// When set, the in-process mic loop is horbm-poc duplex.
+    /// `GET /` stays the Galion One page. `GET /health` reports `"duplex": true`.
     pub duplex_home: bool,
 }
 
@@ -395,12 +396,7 @@ fn router(state: AppState, ui_dir: PathBuf) -> Router {
 }
 
 async fn one_page(State(app): State<AppState>) -> Response {
-    let name = if app.duplex_home {
-        "duplex.html"
-    } else {
-        "index.html"
-    };
-    crate::voice_http::html_file(&app.ui.join(name))
+    crate::voice_http::html_file(&app.ui.join("index.html"))
 }
 
 async fn duplex_page(State(app): State<AppState>) -> Response {
@@ -426,7 +422,12 @@ async fn favicon() -> impl IntoResponse {
     )
 }
 
-fn health_json(bound: &str, voice_ref: &str, info: &crate::pipeline::PipeInfo) -> String {
+fn health_json(
+    bound: &str,
+    voice_ref: &str,
+    info: &crate::pipeline::PipeInfo,
+    duplex: bool,
+) -> String {
     serde_json::json!({
         "ok": true,
         "schema": SCHEMA,
@@ -444,6 +445,7 @@ fn health_json(bound: &str, voice_ref: &str, info: &crate::pipeline::PipeInfo) -
         "mind": info.mind,
         "knowledge_cards": info.knowledge_cards,
         "knowledge_dir": info.knowledge_dir,
+        "duplex": duplex,
     })
     .to_string()
 }
@@ -454,7 +456,12 @@ async fn health(State(app): State<AppState>) -> impl IntoResponse {
         .lock()
         .map(|pipe| pipe.info())
         .unwrap_or_else(|err| err.into_inner().info());
-    let body = health_json(&app.bound.to_string(), app.voice_ref.as_str(), &info);
+    let body = health_json(
+        &app.bound.to_string(),
+        app.voice_ref.as_str(),
+        &info,
+        app.duplex_home,
+    );
     (
         StatusCode::OK,
         [
@@ -1044,8 +1051,10 @@ mod tests {
                 knowledge_cards: 1506,
                 knowledge_dir: "knowledge".into(),
             },
+            false,
         );
         assert!(piper.contains("\"mouth\":\"piper\""));
+        assert!(piper.contains("\"duplex\":false"));
         assert!(piper.contains("\"mind\":\"horbm\""));
         assert!(piper.contains("\"knowledge_cards\":1506"));
         assert!(piper.contains("\"voice\":\"ljspeech\""));
@@ -1066,7 +1075,9 @@ mod tests {
                 knowledge_cards: 1,
                 knowledge_dir: "knowledge".into(),
             },
+            true,
         );
+        assert!(s711.contains("\"duplex\":true"));
         assert!(s711.contains("\"mouth\":\"s711\""));
         assert!(s711.contains("\"voice\":\"s711\""));
         assert!(s711.contains("\"clone\":\"selected\""));
