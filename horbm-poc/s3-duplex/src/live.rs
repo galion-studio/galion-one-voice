@@ -10,6 +10,7 @@ use m2_expressive::{nonverbal, Kind, Mood};
 
 use crate::backchannel::{choose, Affect, BackchannelKind};
 use crate::chimera_mouth::ChimeraSpeak;
+use crate::color::SpeechColor;
 use crate::mouth::{ChunkKind, Mouth, MouthChunk, SpeakChunk};
 use crate::neural::NeuralMouth;
 use crate::FRAME_SAMPLES;
@@ -20,6 +21,7 @@ pub struct LiveMouth<S> {
     /// Played while sherpa has not handed back samples yet.
     hold: Option<m2_expressive::Gesture>,
     renders: u64,
+    affect: Affect,
 }
 
 impl LiveMouth<NeuralMouth> {
@@ -41,6 +43,7 @@ impl<S> LiveMouth<S> {
             nod: None,
             hold: None,
             renders: 0,
+            affect: Affect::resting(),
         }
     }
 
@@ -72,8 +75,8 @@ impl<S> LiveMouth<S> {
     }
 
     fn start_nod(&mut self, text: &str) -> MouthChunk {
-        let (_, energy) = choose(Affect::resting());
-        let mood = Mood::new(energy).with_valence(Affect::resting().valence);
+        let (_, energy) = choose(self.affect);
+        let mood = Mood::new(energy).with_valence(self.affect.valence);
         let mut gesture = nonverbal(gesture_kind(text), mood);
         let chunk = match gesture.next_chunk() {
             Some(frame) => pcm_i16(&frame),
@@ -139,6 +142,14 @@ impl Mouth for LiveMouth<NeuralMouth> {
     fn end_nod(&mut self) {
         self.nod = None;
     }
+
+    fn set_speech_color(&mut self, color: SpeechColor) {
+        self.speech.set_speech_color(color);
+    }
+
+    fn set_listen_affect(&mut self, valence: f32, arousal: f32) {
+        self.affect = Affect { valence, arousal };
+    }
 }
 
 impl Mouth for LiveMouth<ChimeraSpeak> {
@@ -185,6 +196,14 @@ impl Mouth for LiveMouth<ChimeraSpeak> {
 
     fn end_nod(&mut self) {
         self.nod = None;
+    }
+
+    fn set_speech_color(&mut self, color: SpeechColor) {
+        self.speech.set_speech_color(color);
+    }
+
+    fn set_listen_affect(&mut self, valence: f32, arousal: f32) {
+        self.affect = Affect { valence, arousal };
     }
 }
 

@@ -11,6 +11,8 @@
 
 mod backchannel;
 mod chimera_mouth;
+mod color;
+mod dict;
 mod duplex;
 mod eot;
 mod live;
@@ -25,6 +27,8 @@ mod vosk;
 mod wav;
 
 pub use chimera_mouth::ChimeraSpeak;
+pub use color::SpeechColor;
+pub use dict::{cmudict_path, load_cmudict};
 pub use duplex::{
     gap_ms, AnswerLine, DraftCard, Duplex, Event, FrameOut, PrefixHint, SpeechCut,
     SENTENCE_PAUSE_MS,
@@ -37,7 +41,7 @@ pub use prosody::Ear;
 pub use select::{open_mouth, parse_mouth, MouthKind};
 pub use vosk::VoskPartials;
 pub use wav::{read_wav, write_wav, WavError};
-pub use m2_expressive::{resample_16_to_24, resample_24_to_16};
+pub use m2_expressive::{fargan_ready, resample_16_to_24, resample_24_to_16};
 
 /// Locked frame. `galion-conductor` `clock.rs` and `horbm-duplex` (`FRAME_MS`).
 pub const FRAME_MS: u32 = 80;

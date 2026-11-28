@@ -14,6 +14,7 @@ use std::time::Instant;
 
 use m1_mouth::{clause_list, voice_files, Engine, PiperMouth, FRAME_SAMPLES};
 
+use crate::color::SpeechColor;
 use crate::mouth::{ChunkKind, MouthChunk, SpeakChunk};
 
 enum Kick {
@@ -32,6 +33,8 @@ struct Buf {
     open: bool,
     started: Option<Instant>,
     first_audio_us: Option<u64>,
+    /// Piper/Matcha speed. 1.0 is the resting rate.
+    speed: f32,
 }
 
 impl Buf {
@@ -46,6 +49,7 @@ impl Buf {
             open: false,
             started: None,
             first_audio_us: None,
+            speed: 1.0,
         }
     }
 
@@ -104,14 +108,16 @@ fn worker(mut mouth: PiperMouth, rx: Receiver<Kick>, shared: Arc<Mutex<Buf>>) {
             let mut buf = lock(&shared);
             if let Some(text) = buf.queue.pop_front() {
                 let gen = buf.gen;
+                let speed = buf.speed;
                 buf.busy = true;
-                Some((gen, text))
+                Some((gen, text, speed))
             } else {
                 buf.busy = false;
                 None
             }
         };
-        if let Some((gen, text)) = job {
+        if let Some((gen, text, speed)) = job {
+            mouth.set_speed(speed);
             let pcm = mouth.synthesize(&text);
             let mut buf = lock(&shared);
             if buf.gen == gen {
@@ -234,6 +240,15 @@ impl NeuralMouth {
 
     pub fn pull(&mut self) -> MouthChunk {
         self.copy_frame()
+    }
+
+    pub fn set_speech_color(&mut self, color: SpeechColor) {
+        let speed = color.rate();
+        lock(&self.buf).speed = if speed.is_finite() {
+            speed.clamp(0.80, 1.30)
+        } else {
+            1.0
+        };
     }
 
     pub fn cancel(&mut self) {

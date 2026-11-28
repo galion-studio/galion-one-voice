@@ -439,6 +439,9 @@ pub struct PiperMouth {
     last_synth_us: u64,
     last_callback_calls: u32,
     last_first_callback_us: Option<u64>,
+    /// Speaking rate. 1.0 is the model default. The duplex loop sets this
+    /// from the brain's prosody rate and clamps it to 0.80..=1.30.
+    speed: f32,
 }
 
 impl PiperMouth {
@@ -487,7 +490,17 @@ impl PiperMouth {
             last_synth_us: 0,
             last_callback_calls: 0,
             last_first_callback_us: None,
+            speed: 1.0,
         })
+    }
+
+    /// Next synthesis uses this speed. Non-finite values stay at 1.
+    pub fn set_speed(&mut self, speed: f32) {
+        self.speed = if speed.is_finite() {
+            speed.clamp(0.80, 1.30)
+        } else {
+            1.0
+        };
     }
 
     pub fn engine(&self) -> Engine {
@@ -549,7 +562,7 @@ impl PiperMouth {
         let clock = Instant::now();
         let config = GenerationConfig {
             sid: 0,
-            speed: 1.0,
+            speed: self.speed,
             silence_scale: 0.2,
             ..GenerationConfig::default()
         };

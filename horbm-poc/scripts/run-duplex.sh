@@ -12,7 +12,7 @@
 #   GALION_CONVO_REPLIES     replies.fst, replies.pack, or their directory. Unset stays off.
 #   GALION_VOSK_LIB          libvosk.so
 #   HORBM_DATA               piper/matcha files. Default: horbm-poc/data
-#   GALION_DUPLEX_MOUTH      piper (default), matcha, or stub
+#   GALION_DUPLEX_MOUTH      piper (default), matcha, chimera, or stub
 #   RUSTUP_HOME              default /opt/galion/rustup
 #
 # rustc 1.100.1. CHIMERA in the duplex crate is edition 2024.

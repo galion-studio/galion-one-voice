@@ -150,7 +150,14 @@ impl ListenPolicy {
     }
 
     /// `holding` is the ear still on Hold, with a clause-fall cue.
-    pub fn consider(&mut self, t_ms: u64, quiet: bool, holding: bool) -> Option<&'static str> {
+    /// `affect` picks mm-hm, yeah, right, or a breath-laugh. Resting is mm-hm.
+    pub fn consider(
+        &mut self,
+        t_ms: u64,
+        quiet: bool,
+        holding: bool,
+        affect: Affect,
+    ) -> Option<&'static str> {
         if !quiet || !holding {
             return None;
         }
@@ -163,7 +170,7 @@ impl ListenPolicy {
                 return None;
             }
         }
-        let (kind, _) = choose(Affect::resting());
+        let (kind, _) = choose(affect);
         self.last_played_ms = Some(t_ms);
         Some(kind.text())
     }
@@ -241,15 +248,35 @@ mod tests {
     fn the_policy_nods_once_per_gap() {
         let mut policy = ListenPolicy::new();
         policy.note_voiced(0);
-        let first = policy.consider(u64::from(FRAME_MS), true, true);
+        let first = policy.consider(u64::from(FRAME_MS), true, true, Affect::resting());
         assert_eq!(first, Some("mm-hm"));
         policy.note_voiced(1_000);
         assert!(policy
-            .consider(1_000 + u64::from(FRAME_MS), true, true)
+            .consider(
+                1_000 + u64::from(FRAME_MS),
+                true,
+                true,
+                Affect::resting()
+            )
             .is_none());
     }
 
     #[test]
+    fn a_bright_listener_nods_with_a_breath_laugh() {
+        let mut policy = ListenPolicy::new();
+        policy.note_voiced(0);
+        let text = policy.consider(
+            u64::from(FRAME_MS),
+            true,
+            true,
+            Affect {
+                valence: 0.70,
+                arousal: 0.55,
+            },
+        );
+        assert_eq!(text, Some("mm"));
+    }
+
     fn a_nod_frame_is_the_clock_size() {
         let pcm = render_nod("mm-hm", FRAME_SAMPLES, crate::SAMPLE_RATE);
         assert_eq!(pcm.len(), FRAME_SAMPLES);

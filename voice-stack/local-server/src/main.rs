@@ -40,7 +40,7 @@ fn real_main() -> Result<(), String> {
             "--help" | "-h" => {
                 println!(
                     "samantha-local [--port 7881] [--addr 127.0.0.1:7881] [--ui DIR]\n\
-                     [--mouth piper|matcha|stub] [--half-duplex] [--profile dev]\n\
+                     [--mouth piper|matcha|chimera|stub] [--half-duplex] [--profile dev]\n\
                      Default is the duplex mic loop on 127.0.0.1:7881. --half-duplex\n\
                      is the previous half-duplex path. --port sets 127.0.0.1:PORT.\n\
                      Binds 127.0.0.1 or ::1. GALION_VOICE_WS overrides the default when --addr is absent.\n\
@@ -51,6 +51,12 @@ fn real_main() -> Result<(), String> {
                      GALION_PREFIX_INDEX is optional. A missing index stays off.\n\
                      GALION_CONVO_REPLIES is optional. Unset, replies stay off.\n\
                      The duplex mouth is Piper unless --mouth or GALION_DUPLEX_MOUTH says otherwise.\n\
+                     --mouth chimera loads CMUdict when the file is present (GALION_CMUDICT,\n\
+                     S2_CMUDICT, HORBM_DATA, or horbm-poc/s2-speak/data/cmudict.txt.gz).\n\
+                     A missing dictionary is letter-to-sound. Gestures stay on.\n\
+                     GALION_BACKCHANNEL=0 turns listening nods off. GALION_EAR_SENSE=0\n\
+                     keeps those nods at resting mm-hm. FARGAN is reported on /health\n\
+                     and is not the speech path.\n\
                      This binary is built with rustc 1.100.1.\n\
                      GALION_HORBM_PROFILE=dev or --profile dev loads dev.env. Learn and remember\n\
                      then default to grant unless the operator set a value. Outside that profile\n\
@@ -87,7 +93,7 @@ fn real_main() -> Result<(), String> {
             "--mouth" => {
                 mouth = args
                     .next()
-                    .ok_or_else(|| "--mouth needs piper, matcha, or stub".to_string())?;
+                    .ok_or_else(|| "--mouth needs piper, matcha, chimera, or stub".to_string())?;
             }
             "--half-duplex" => half_duplex = true,
             "--duplex" => half_duplex = false,
@@ -139,9 +145,6 @@ fn real_main() -> Result<(), String> {
     let mut prefix_on = false;
     let factory = if duplex {
         let kind = horbm_duplex_poc::parse_mouth(&mouth)?;
-        if kind == horbm_duplex_poc::MouthKind::Chimera {
-            return Err("duplex mouth is piper or matcha".into());
-        }
         let prefix = load_prefix();
         prefix_on = prefix.is_some();
         eprintln!(

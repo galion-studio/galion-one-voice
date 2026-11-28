@@ -9,7 +9,8 @@
 //! arm it. Waiting for a Vosk partial misses the 160 ms stop. A frame
 //! that matches recent mouth audio is echo and does not arm it.
 
-use crate::backchannel::ListenPolicy;
+use crate::backchannel::{Affect, ListenPolicy};
+use crate::color::SpeechColor;
 use crate::eot::{ListenCue, Scorer, TurnMsg};
 use crate::mouth::{ChunkKind, Mouth, SpeakChunk};
 use crate::partials::Partials;
@@ -65,12 +66,14 @@ pub struct DraftCard {
 }
 
 /// The line the real brain wants spoken. `speak` false leaves the mouth quiet.
+/// [`SpeechColor::NEUTRAL`] leaves Piper at speed 1 and CHIMERA at rest.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnswerLine {
     pub id: String,
     pub text: String,
     pub atomic: bool,
     pub speak: bool,
+    pub color: SpeechColor,
 }
 
 fn is_backchannel(text: &str) -> bool {
@@ -260,6 +263,10 @@ pub struct Duplex<M, P> {
     scorer: Scorer,
     cards: PrefixIndex,
     nods: ListenPolicy,
+    /// Listener feeling for the next nod. Resting until the ear reports one.
+    listen_affect: Affect,
+    /// `GALION_BACKCHANNEL=0` or `off` closes nods. Default is on.
+    nods_enabled: bool,
     floor: Floor,
     prerender: Option<Prerender>,
     guess_id: Option<String>,
@@ -300,6 +307,8 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
             scorer: Scorer::new(),
             cards,
             nods: ListenPolicy::new(),
+            listen_affect: Affect::resting(),
+            nods_enabled: true,
             floor: Floor::Listen,
             prerender: None,
             guess_id: None,
@@ -332,6 +341,33 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         self.scorer.set_hold_ms(ms);
     }
 
+    /// Listener valence and arousal for the next nod. Non-finite values rest.
+    pub fn set_listen_affect(&mut self, valence: f32, arousal: f32) {
+        let affect = Affect {
+            valence: if valence.is_finite() {
+                valence.clamp(-1.0, 1.0)
+            } else {
+                0.25
+            },
+            arousal: if arousal.is_finite() {
+                arousal.clamp(0.0, 1.0)
+            } else {
+                0.3
+            },
+        };
+        self.listen_affect = affect;
+        self.mouth
+            .set_listen_affect(affect.valence, affect.arousal);
+    }
+
+    /// `false` is `GALION_BACKCHANNEL=0` or `off`. Unset stays on.
+    pub fn set_nods_enabled(&mut self, enabled: bool) {
+        self.nods_enabled = enabled;
+        if !enabled {
+            self.mouth.end_nod();
+        }
+    }
+
     /// A new HTTP take. The recognizer, the contour, and the mouth floor
     /// belong to the previous take and must not append.
     pub fn begin_take(&mut self) {
@@ -354,6 +390,9 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         self.played = [[0; FRAME_SAMPLES]; 4];
         self.played_n = 0;
         self.played_i = 0;
+        self.listen_affect = Affect::resting();
+        self.mouth.set_listen_affect(0.25, 0.3);
+        self.mouth.set_speech_color(SpeechColor::NEUTRAL);
     }
 
     /// Drop the hypothesis even when this take never yielded.
@@ -701,6 +740,7 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
                     return;
                 }
                 self.audio_logged = false;
+                self.mouth.set_speech_color(SpeechColor::NEUTRAL);
                 let chunk = self.mouth.speak_chunk(SpeakChunk {
                     text: &first,
                     index: 0,
@@ -736,6 +776,10 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         listen: ListenCue,
         out: &mut [i16; FRAME_SAMPLES],
     ) -> bool {
+        if !self.nods_enabled {
+            self.mouth.end_nod();
+            return false;
+        }
         if !quiet {
             self.mouth.end_nod();
         } else if !matches!(turn, TurnMsg::Yield { .. }) {
@@ -745,7 +789,10 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
             }
         }
         let holding = matches!(turn, TurnMsg::Hold) && matches!(listen, ListenCue::ClauseFall);
-        let Some(text) = self.nods.consider(t_ms, quiet, holding) else {
+        let Some(text) = self
+            .nods
+            .consider(t_ms, quiet, holding, self.listen_affect)
+        else {
             return false;
         };
         let after = self
@@ -801,7 +848,7 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         } else {
             None
         };
-        let (id, gist, atomic) = if let Some(line) = answered {
+        let (id, gist, atomic, color) = if let Some(line) = answered {
             if !line.speak {
                 self.answered = heard.to_string();
                 self.prerender = None;
@@ -814,18 +861,35 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
                 line.text
             };
             let atomic = line.atomic || text == MISS;
-            (line.id, text, atomic)
+            (line.id, text, atomic, line.color)
         } else {
             match self.cards.confirm(heard) {
-                Some(card) => (card.id.clone(), card.gist.clone(), card.atomic),
-                None => (String::new(), MISS.to_string(), true),
+                Some(card) => (
+                    card.id.clone(),
+                    card.gist.clone(),
+                    card.atomic,
+                    SpeechColor::NEUTRAL,
+                ),
+                None => (
+                    String::new(),
+                    MISS.to_string(),
+                    true,
+                    SpeechColor::NEUTRAL,
+                ),
             }
         };
+        self.mouth.set_speech_color(color);
         let (first, rest) = self.cut_line(&gist, atomic);
         let stored = self.prerender.take();
-        let matched = stored
-            .as_ref()
-            .is_some_and(|pre| pre.id == id && pre.first == first && !id.is_empty());
+        // Pause alone does not throw away a neutral prerender. Piper ignores
+        // pause, and greetings add 40 ms of it while rate stays 1.
+        let tinted = color.rate_milli != 1000
+            || color.energy_milli != 1000
+            || color.pitch_centi != 0;
+        let matched = !tinted
+            && stored
+                .as_ref()
+                .is_some_and(|pre| pre.id == id && pre.first == first && !id.is_empty());
         let pcm = if matched {
             let pre = stored.unwrap().pcm;
             let audible = pre.iter().any(|sample| *sample != 0);
@@ -1187,6 +1251,7 @@ mod tests {
             text: "The kettle is on the stove.".into(),
             atomic: false,
             speak: true,
+            color: SpeechColor::NEUTRAL,
         });
         for frame in &pcm {
             duplex.tick(frame).unwrap();

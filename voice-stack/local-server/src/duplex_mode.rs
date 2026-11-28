@@ -17,7 +17,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use horbm_duplex_poc::{
-    open_mouth, AnswerLine, DraftCard, Duplex, Event, MouthKind, Partials, PrefixHint,
+    open_mouth, AnswerLine, DraftCard, Duplex, Event, MouthKind, Partials, PrefixHint, SpeechColor,
     VoskPartials, FRAME_SAMPLES,
 };
 
@@ -42,6 +42,19 @@ impl Partials for Ear {
         match self {
             Ear::Vosk(ear) => ear.push_frame(pcm, t_ms),
             Ear::Silent => String::new(),
+        }
+    }
+
+    fn finish_utterance(&mut self) -> String {
+        match self {
+            Ear::Vosk(ear) => ear.finish_utterance(),
+            Ear::Silent => String::new(),
+        }
+    }
+
+    fn reset(&mut self) {
+        if let Ear::Vosk(ear) = self {
+            ear.reset();
         }
     }
 }
@@ -100,6 +113,7 @@ pub struct DuplexPipeline {
     level: f32,
     ear_name: &'static str,
     mouth_name: &'static str,
+    expressive: String,
     mind: Arc<Mutex<HorbmMind>>,
     host: Option<Arc<HostSession>>,
 }
@@ -187,6 +201,7 @@ impl DuplexPipeline {
         prefix: Option<Arc<horbm_prefix::PrefixIndex>>,
     ) -> Self {
         let mind = host.mind();
+        let expressive = expressive_report(mouth);
         let (boot_tx, boot_rx) = mpsc::channel();
         let host_thread = Arc::clone(&host);
         let join = thread::Builder::new()
@@ -203,6 +218,7 @@ impl DuplexPipeline {
                 level: 0.0,
                 ear_name: booted.ear_name,
                 mouth_name: mouth.name(),
+                expressive: expressive.clone(),
                 mind,
                 host: Some(host),
             },
@@ -216,6 +232,7 @@ impl DuplexPipeline {
                     level: 0.0,
                     ear_name: "silent",
                     mouth_name: mouth.name(),
+                    expressive: expressive.clone(),
                     mind,
                     host: Some(host),
                 }
@@ -228,6 +245,7 @@ impl DuplexPipeline {
                 level: 0.0,
                 ear_name: "silent",
                 mouth_name: mouth.name(),
+                expressive: expressive.clone(),
                 mind,
                 host: Some(host),
             },
@@ -239,6 +257,7 @@ impl DuplexPipeline {
                 level: 0.0,
                 ear_name: "silent",
                 mouth_name: mouth.name(),
+                expressive: expressive.clone(),
                 mind,
                 host: Some(host),
             },
@@ -337,7 +356,21 @@ fn thread_main(
     host: Arc<HostSession>,
     boot: Sender<Result<Booted, String>>,
 ) {
-    let mouth = match open_mouth(mouth_kind, None) {
+    let dict = if mouth_kind == MouthKind::Chimera {
+        match horbm_duplex_poc::load_cmudict() {
+            Ok(text) => {
+                eprintln!("duplex: cmudict on");
+                Some(text)
+            }
+            Err(err) => {
+                eprintln!("duplex: cmudict off ({err})");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let mouth = match open_mouth(mouth_kind, dict.as_deref()) {
         Ok(mouth) => mouth,
         Err(err) => {
             let _ = boot.send(Err(err));
@@ -350,6 +383,7 @@ fn thread_main(
     let mut duplex = Duplex::new(mouth, ear, horbm_duplex_poc::PrefixIndex::build(Vec::new()));
     duplex.set_cut(mouth_kind.cut());
     duplex.set_finish(true);
+    duplex.set_nods_enabled(!nods_disabled());
     let sentence_ms = sentence_pause_ms();
     duplex.set_sentence_ms(sentence_ms);
     eprintln!("duplex: sentence pause {sentence_ms} ms");
@@ -436,7 +470,10 @@ fn thread_main(
                             let mut frame = [0i16; FRAME_SAMPLES];
                             frame.copy_from_slice(&carry[..FRAME_SAMPLES]);
                             carry.drain(..FRAME_SAMPLES);
-                            if let Some(point) = listener_point(&mut prosody, &frame) {
+                            if let Some((point, valence, arousal)) =
+                                listener_point(&mut prosody, &frame)
+                            {
+                                duplex.set_listen_affect(valence, arousal);
                                 *ear_point.lock().unwrap_or_else(|err| err.into_inner()) =
                                     Some(point);
                             }
@@ -582,12 +619,19 @@ fn wire_brain(
                     out.reply.clone()
                 };
                 let atomic = out.rest.is_empty() || text == horbm::UNKNOWN_REPLY;
+                let color = SpeechColor::from_knobs(
+                    out.prosody_rate,
+                    out.prosody_energy,
+                    out.prosody_pitch_st,
+                    out.prosody_pause_ms,
+                );
                 *last_turn.lock().unwrap_or_else(|err| err.into_inner()) = Some(out);
                 AnswerLine {
                     id,
                     text,
                     atomic,
                     speak: true,
+                    color,
                 }
             }
             Err(err) => {
@@ -597,6 +641,7 @@ fn wire_brain(
                     text: String::new(),
                     atomic: true,
                     speak: false,
+                    color: SpeechColor::NEUTRAL,
                 }
             }
         }
@@ -696,7 +741,10 @@ fn up_16_to_24(pcm: &[i16]) -> Vec<i16> {
     }
 }
 
-fn listener_point(ear: &mut horbm_ear::Ear, pcm: &[i16; FRAME_SAMPLES]) -> Option<horbm::Heard> {
+fn listener_point(
+    ear: &mut horbm_ear::Ear,
+    pcm: &[i16; FRAME_SAMPLES],
+) -> Option<(horbm::Heard, f32, f32)> {
     let mut frame = [0.0f32; horbm_ear::FRAME_SAMPLES];
     if frame.len() != pcm.len() {
         return None;
@@ -708,7 +756,67 @@ fn listener_point(ear: &mut horbm_ear::Ear, pcm: &[i16; FRAME_SAMPLES]) -> Optio
         return None;
     };
     let (valence, arousal, strength) = heard.offer.heard_axes()?;
-    horbm::Heard::from_axes(valence, arousal, strength)
+    let point = horbm::Heard::from_axes(valence, arousal, strength)?;
+    Some((point, valence, arousal))
+}
+
+fn nods_disabled() -> bool {
+    match std::env::var("GALION_BACKCHANNEL") {
+        Ok(value) => {
+            let value = value.trim().to_ascii_lowercase();
+            value == "0" || value == "off"
+        }
+        Err(_) => false,
+    }
+}
+
+fn ear_sense_off() -> bool {
+    match std::env::var("GALION_EAR_SENSE") {
+        Ok(value) => {
+            let value = value.trim().to_ascii_lowercase();
+            value == "0" || value == "off" || value == "deny"
+        }
+        Err(_) => false,
+    }
+}
+
+fn expressive_report(mouth: MouthKind) -> String {
+    let backchannel = if nods_disabled() {
+        "off (GALION_BACKCHANNEL is 0 or off)"
+    } else if ear_sense_off() {
+        "on (resting mm-hm; GALION_EAR_SENSE is off)"
+    } else {
+        "on (ear affect; mm-hm, yeah, right, breath-laugh)"
+    };
+    let prosody = "on (brain knobs; piper speed is the rate; pitch energy pause are chimera)";
+    let present = horbm_duplex_poc::cmudict_path().is_some();
+    let cmudict = if mouth == MouthKind::Chimera {
+        if present {
+            "on".to_string()
+        } else {
+            "off (cmudict.txt.gz missing; letter-to-sound)".to_string()
+        }
+    } else if present {
+        format!(
+            "off (mouth is {}; file present for --mouth chimera)",
+            mouth.name()
+        )
+    } else {
+        "off (cmudict.txt.gz missing)".to_string()
+    };
+    let fargan = if horbm_duplex_poc::fargan_ready() {
+        "on (tables in this binary; not on the speech path, no LPCNet analysis)"
+    } else {
+        "off (tables missing at build; run horbm-poc/scripts/fetch-all-optional.sh)"
+    };
+    serde_json::json!({
+        "backchannel": backchannel,
+        "prosody": prosody,
+        "cmudict": cmudict,
+        "fargan": fargan,
+        "gestures": "on (chimera breath, laugh, sigh, mm-hm)",
+    })
+    .to_string()
 }
 
 fn f32_to_i16(sample: f32) -> i16 {
@@ -869,5 +977,9 @@ impl Pipeline for DuplexPipeline {
             knowledge_cards,
             knowledge_dir,
         }
+    }
+
+    fn expressive_json(&self) -> String {
+        self.expressive.clone()
     }
 }

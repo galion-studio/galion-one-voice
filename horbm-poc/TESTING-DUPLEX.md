@@ -5,8 +5,8 @@
 listens until this process starts. The laptop does the swap. Do not start
 a second copy on 7881 while one is already running.
 
-The mouth is Piper unless `GALION_DUPLEX_MOUTH` or `--mouth` is `matcha`
-or `stub`. The brain is `HorbmMind::turn_heard`. A short line with a
+The mouth is Piper unless `GALION_DUPLEX_MOUTH` or `--mouth` is `matcha`,
+`chimera`, or `stub`. The brain is `HorbmMind::turn_heard`. A short line with a
 strong pack hit speaks that reply. Otherwise a confident knowledge card
 speaks. Otherwise a weaker pack hit. A miss is exactly `I don't know.`
 The prefix index is optional. Its next-word text is a draft query and
@@ -27,6 +27,8 @@ export HORBM_DATA=/mnt/g/galion/work/horbm-poc/data
 sh horbm-poc/m1-mouth/scripts/fetch-voice.sh
 # matcha only if you pass --mouth matcha:
 # sh horbm-poc/m1-mouth/scripts/fetch-matcha.sh
+# CMUdict (chimera) and FARGAN tables. Gitignored. Safe to re-run.
+sh horbm-poc/scripts/fetch-all-optional.sh
 ```
 
 `GALION_VOSK_MODEL` is the Vosk small-en directory already on the laptop

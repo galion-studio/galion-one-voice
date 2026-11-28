@@ -11,6 +11,7 @@
 use s1_chimera::{BodyFrame, ChimeraMouth, Phase, Posture};
 use s2_speak::{Prosody, Speaker, DUPLEX_LEAD_S};
 
+use crate::color::SpeechColor;
 use crate::mouth::{ChunkKind, Mouth, MouthChunk, SpeakChunk};
 use crate::FRAME_SAMPLES;
 
@@ -20,6 +21,7 @@ pub struct ChimeraSpeak {
     hum: BodyFrame,
     renders: u64,
     first_audio_ms: Option<u64>,
+    prosody: Prosody,
 }
 
 impl ChimeraSpeak {
@@ -39,7 +41,22 @@ impl ChimeraSpeak {
             hum,
             renders: 0,
             first_audio_ms: None,
+            prosody: Prosody::NEUTRAL,
         })
+    }
+
+    pub fn set_speech_color(&mut self, color: SpeechColor) {
+        self.prosody = Prosody {
+            mood: if color == SpeechColor::NEUTRAL {
+                "neutral"
+            } else {
+                "turn"
+            },
+            rate: f64::from(color.rate()),
+            pitch_st: f64::from(color.pitch_st()),
+            energy: f64::from(color.energy()),
+            pre_pause_ms: color.pause_ms,
+        };
     }
 
     fn pull(&mut self, rest: Option<&str>) -> MouthChunk {
@@ -72,7 +89,7 @@ impl Mouth for ChimeraSpeak {
                 self.speaker.cancel_speech();
                 if self
                     .speaker
-                    .start_at(text, Prosody::NEUTRAL, DUPLEX_LEAD_S)
+                    .start_at(text, self.prosody, DUPLEX_LEAD_S)
                     .is_err()
                 {
                     MouthChunk::silence()
@@ -110,6 +127,10 @@ impl Mouth for ChimeraSpeak {
 
     fn first_audio_ms(&self) -> Option<u64> {
         self.first_audio_ms
+    }
+
+    fn set_speech_color(&mut self, color: SpeechColor) {
+        ChimeraSpeak::set_speech_color(self, color);
     }
 }
 

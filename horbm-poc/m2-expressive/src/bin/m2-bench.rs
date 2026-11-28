@@ -5,11 +5,13 @@
 use std::time::Instant;
 
 use m2_expressive::{
-    nonverbal, resample_16_to_24, resample_24_to_16, stand_in_voiced_frame, Fargan, Kind, Mood,
-    CHUNK_SAMPLES, FRAMES_PER_CHUNK, SAMPLE_RATE_HZ,
+    nonverbal, resample_16_to_24, resample_24_to_16, Kind, Mood, CHUNK_SAMPLES, SAMPLE_RATE_HZ,
 };
+#[cfg(fargan_weights)]
+use m2_expressive::{stand_in_voiced_frame, Fargan, FRAMES_PER_CHUNK};
 
 const NONVERBAL_N: usize = 80;
+#[cfg_attr(not(fargan_weights), allow(dead_code))]
 const FARGAN_N: usize = 80;
 const WARMUP: usize = 8;
 
@@ -80,45 +82,7 @@ fn main() {
         );
     }
 
-    let t_init = Instant::now();
-    let mut fargan = Fargan::new().expect("fargan init");
-    let init_ms = t_init.elapsed().as_secs_f64() * 1_000.0;
-    let frame = stand_in_voiced_frame(80.0, 0.85);
-    fargan
-        .start(&[0.0; 320], &[frame; 5])
-        .expect("fargan start");
-    println!("fargan_init_ms={init_ms:.3} (load, not the first-audio bar)");
-
-    for _ in 0..WARMUP {
-        let _ = fargan.chunk80(&[frame; FRAMES_PER_CHUNK]).unwrap();
-    }
-    let t_first = Instant::now();
-    let first_chunk = fargan.chunk80(&[frame; FRAMES_PER_CHUNK]).unwrap();
-    let first_ms = t_first.elapsed().as_secs_f64() * 1_000.0;
-    let sum: f32 = first_chunk.iter().map(|s| s * s).sum();
-    let rms = (sum / first_chunk.len() as f32).sqrt();
-
-    let mut chunk_ms = Vec::with_capacity(FARGAN_N);
-    for _ in 0..FARGAN_N {
-        let t0 = Instant::now();
-        let _ = fargan.chunk80(&[frame; FRAMES_PER_CHUNK]).unwrap();
-        chunk_ms.push(t0.elapsed().as_secs_f64() * 1_000.0);
-    }
-    let s = stat(chunk_ms);
-    let rtf = s.p50_ms / 80.0;
-    let rtf_ok = rtf < 1.0;
-    let p95_ok = s.p95_ms < 80.0;
-    let first_ok = first_ms < 200.0;
-    if !rtf_ok || !p95_ok || !first_ok {
-        missed = true;
-    }
-    println!(
-        "fargan chunk80_p50_ms={:.4} chunk80_p95_ms={:.4} rtf_p50={rtf:.6} warm_first_chunk_ms={first_ms:.4} stand_in_rms={rms:.5} rtf_lt_1={rtf_ok} p95_lt_80ms={p95_ok} first_lt_200ms={first_ok}",
-        s.p50_ms, s.p95_ms
-    );
-    println!(
-        "fargan_note: features are stand_in_voiced_frame, not LPCNet analysis of CHIMERA or Piper"
-    );
+    bench_fargan(&mut missed);
 
     let chunk: Vec<f32> = (0..CHUNK_SAMPLES)
         .map(|i| (i as f32 * 0.01).sin() * 0.2)
@@ -144,6 +108,57 @@ fn main() {
 
     if missed {
         std::process::exit(2);
+    }
+}
+
+fn bench_fargan(missed: &mut bool) {
+    #[cfg(not(fargan_weights))]
+    {
+        let _ = missed;
+        println!(
+            "fargan: off (tables missing at build; run horbm-poc/scripts/fetch-all-optional.sh)"
+        );
+        println!("fargan_note: not measured");
+    }
+    #[cfg(fargan_weights)]
+    {
+        let t_init = Instant::now();
+        let mut fargan = Fargan::new().expect("fargan init");
+        let init_ms = t_init.elapsed().as_secs_f64() * 1_000.0;
+        let frame = stand_in_voiced_frame(80.0, 0.85);
+        fargan
+            .start(&[0.0; 320], &[frame; 5])
+            .expect("fargan start");
+        println!("fargan_init_ms={init_ms:.3} (load, not the first-audio bar)");
+        for _ in 0..WARMUP {
+            let _ = fargan.chunk80(&[frame; FRAMES_PER_CHUNK]).unwrap();
+        }
+        let t_first = Instant::now();
+        let first_chunk = fargan.chunk80(&[frame; FRAMES_PER_CHUNK]).unwrap();
+        let first_ms = t_first.elapsed().as_secs_f64() * 1_000.0;
+        let sum: f32 = first_chunk.iter().map(|s| s * s).sum();
+        let rms = (sum / first_chunk.len() as f32).sqrt();
+        let mut chunk_ms = Vec::with_capacity(FARGAN_N);
+        for _ in 0..FARGAN_N {
+            let t0 = Instant::now();
+            let _ = fargan.chunk80(&[frame; FRAMES_PER_CHUNK]).unwrap();
+            chunk_ms.push(t0.elapsed().as_secs_f64() * 1_000.0);
+        }
+        let s = stat(chunk_ms);
+        let rtf = s.p50_ms / 80.0;
+        let rtf_ok = rtf < 1.0;
+        let p95_ok = s.p95_ms < 80.0;
+        let first_ok = first_ms < 200.0;
+        if !rtf_ok || !p95_ok || !first_ok {
+            *missed = true;
+        }
+        println!(
+            "fargan chunk80_p50_ms={:.4} chunk80_p95_ms={:.4} rtf_p50={rtf:.6} warm_first_chunk_ms={first_ms:.4} stand_in_rms={rms:.5} rtf_lt_1={rtf_ok} p95_lt_80ms={p95_ok} first_lt_200ms={first_ok}",
+            s.p50_ms, s.p95_ms
+        );
+        println!(
+            "fargan_note: features are stand_in_voiced_frame, not LPCNet analysis of CHIMERA or Piper"
+        );
     }
 }
 

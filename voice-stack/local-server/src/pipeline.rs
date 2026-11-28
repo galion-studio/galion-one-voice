@@ -218,6 +218,12 @@ pub trait Pipeline: Send {
     fn phase(&self) -> &'static str;
     fn level(&self) -> f32;
     fn info(&self) -> PipeInfo;
+
+    /// Expressive layer for `/health`. A JSON object. The default is off.
+    fn expressive_json(&self) -> String {
+        r#"{"backchannel":"off (this pipe has no expressive report)","prosody":"off (this pipe has no expressive report)","cmudict":"off","fargan":"off","gestures":"off"}"#
+            .to_string()
+    }
 }
 
 #[derive(Debug, Clone)]

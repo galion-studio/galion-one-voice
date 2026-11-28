@@ -15,6 +15,7 @@ fn builder(vendor: &PathBuf, weights: &PathBuf) -> cc::Build {
 }
 
 fn main() {
+    println!("cargo::rustc-check-cfg=cfg(fargan_weights)");
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let vendor = manifest.join("vendor/opus");
     let weights = manifest.join("../data/fargan");
@@ -27,11 +28,13 @@ fn main() {
     println!("cargo:rerun-if-changed={}", data_h.display());
 
     if !data_c.is_file() || !data_h.is_file() {
-        panic!(
-            "FARGAN weights are missing at {}.\nRun: horbm-poc/m2-expressive/fetch.sh",
+        println!(
+            "cargo:warning=FARGAN tables missing at {}. Vocoder stage stays off. Run horbm-poc/scripts/fetch-all-optional.sh",
             weights.display()
         );
+        return;
     }
+    println!("cargo:rustc-cfg=fargan_weights");
 
     builder(&vendor, &weights)
         .flag("-O3")

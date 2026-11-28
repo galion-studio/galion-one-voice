@@ -19,6 +19,7 @@
 
 #[cfg(all(feature = "chimera", not(feature = "fallback-osc")))]
 mod airway;
+#[cfg(fargan_weights)]
 pub mod fargan;
 pub mod features;
 pub mod nonverbal;
@@ -27,6 +28,7 @@ mod osc;
 pub mod resample;
 mod score;
 
+#[cfg(fargan_weights)]
 pub use fargan::{Fargan, FarganError};
 pub use features::{
     pitch_feature_from_period, stand_in_voiced_frame, voicing_feature, FEATURE_LAYOUT,
@@ -35,3 +37,10 @@ pub use features::{
 pub use nonverbal::{nonverbal, Gesture};
 pub use resample::{resample_16_to_24, resample_24_to_16, ResampleError};
 pub use score::{gesture_score, AirPhase, Kind, Mood, ScoreFrame, CHUNK_SAMPLES};
+
+/// True when this binary was built with the fetched FARGAN tables.
+/// The live mouth does not run FARGAN: there is no LPCNet analysis front-end,
+/// so the tables cannot revoice Piper or CHIMERA audio.
+pub fn fargan_ready() -> bool {
+    cfg!(fargan_weights)
+}

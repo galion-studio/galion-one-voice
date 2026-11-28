@@ -458,9 +458,19 @@ fn health_json(
     prefix_index: &str,
     convo_replies: &str,
     convo_replies_count: u64,
+    expressive: &str,
 ) -> String {
     let prefix_index = if prefix_index == "on" { "on" } else { "off" };
     let convo_replies = if convo_replies == "on" { "on" } else { "off" };
+    let expressive = serde_json::from_str::<serde_json::Value>(expressive).unwrap_or_else(|_| {
+        serde_json::json!({
+            "backchannel": "off (report missing)",
+            "prosody": "off (report missing)",
+            "cmudict": "off",
+            "fargan": "off",
+            "gestures": "off",
+        })
+    });
     serde_json::json!({
         "ok": true,
         "schema": SCHEMA,
@@ -482,16 +492,19 @@ fn health_json(
         "mind": info.mind,
         "knowledge_cards": info.knowledge_cards,
         "knowledge_dir": info.knowledge_dir,
+        "expressive": expressive,
     })
     .to_string()
 }
 
 async fn health(State(app): State<AppState>) -> impl IntoResponse {
-    let info = app
-        .http_pipe
-        .lock()
-        .map(|pipe| pipe.info())
-        .unwrap_or_else(|err| err.into_inner().info());
+    let (info, expressive) = {
+        let pipe = app
+            .http_pipe
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        (pipe.info(), pipe.expressive_json())
+    };
     let body = health_json(
         &app.bound.to_string(),
         app.voice_ref.as_str(),
@@ -500,6 +513,7 @@ async fn health(State(app): State<AppState>) -> impl IntoResponse {
         app.prefix_index,
         app.convo_replies,
         app.convo_replies_count,
+        &expressive,
     );
     (
         StatusCode::OK,
@@ -1094,6 +1108,7 @@ mod tests {
             "off",
             "off",
             0,
+            r#"{"backchannel":"on (ear affect; mm-hm, yeah, right, breath-laugh)","prosody":"on","cmudict":"off (cmudict.txt.gz missing)","fargan":"off (tables missing at build)","gestures":"on (chimera breath, laugh, sigh, mm-hm)"}"#,
         );
         assert!(piper.contains("\"mouth\":\"piper\""));
         assert!(piper.contains("\"duplex\":false"));
@@ -1105,6 +1120,8 @@ mod tests {
         assert!(piper.contains("\"voice\":\"ljspeech\""));
         assert!(piper.contains("\"clone\":\"cpu-not-realtime\""));
         assert!(piper.contains("\"ok\":true"));
+        assert!(piper.contains("\"backchannel\":\"on (ear affect; mm-hm, yeah, right, breath-laugh)\""));
+        assert!(piper.contains("\"gestures\":\"on (chimera breath, laugh, sigh, mm-hm)\""));
         let s711 = health_json(
             "127.0.0.1:7881",
             "set",
@@ -1124,6 +1141,7 @@ mod tests {
             "on",
             "on",
             12,
+            r#"{"backchannel":"off (GALION_BACKCHANNEL is 0 or off)"}"#,
         );
         assert!(s711.contains("\"duplex\":true"));
         assert!(s711.contains("\"prefix_index\":\"on\""));

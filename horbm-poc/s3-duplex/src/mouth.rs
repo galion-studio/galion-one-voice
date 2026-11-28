@@ -6,6 +6,7 @@
 //! - CHIMERA is `--mouth chimera`
 //! - the tone stub is `--mouth stub` or `--stub-mouth`
 
+use crate::color::SpeechColor;
 use crate::{FRAME_SAMPLES, SAMPLE_RATE};
 
 /// Speech is the answer. A backchannel is a nod and must not move the
@@ -96,6 +97,14 @@ pub trait Mouth {
 
     /// Drop a nod that has not finished. Speech is left alone.
     fn end_nod(&mut self) {}
+
+    /// Rate, energy, pitch, and pause for the next speech chunk.
+    /// Piper uses the rate as speed. CHIMERA uses all four. Neutral is a no-op
+    /// on the numbers (speed 1, pitch 0).
+    fn set_speech_color(&mut self, _color: SpeechColor) {}
+
+    /// Listener feeling for the next breath, laugh, sigh, or mm-hm.
+    fn set_listen_affect(&mut self, _valence: f32, _arousal: f32) {}
 }
 
 impl Mouth for Box<dyn Mouth> {
@@ -133,6 +142,14 @@ impl Mouth for Box<dyn Mouth> {
 
     fn end_nod(&mut self) {
         (**self).end_nod();
+    }
+
+    fn set_speech_color(&mut self, color: SpeechColor) {
+        (**self).set_speech_color(color);
+    }
+
+    fn set_listen_affect(&mut self, valence: f32, arousal: f32) {
+        (**self).set_listen_affect(valence, arousal);
     }
 }
 
