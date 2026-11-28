@@ -99,6 +99,8 @@ pub struct HorbmMind {
     /// Gap queue already offered to a turn. The next take returns only a
     /// newer entry, so one miss is logged once.
     seen_gaps: Vec<horbm::Gap>,
+    /// Conversational reply table. `None` when `GALION_CONVO_REPLIES` is unset.
+    replies: Option<Arc<horbm_prefix::PrefixReplies>>,
 }
 
 impl HorbmMind {
@@ -122,7 +124,22 @@ impl HorbmMind {
             ),
             trace: None,
             seen_gaps: Vec::new(),
+            replies: None,
         }
+    }
+
+    /// Attach the reply table loaded from `GALION_CONVO_REPLIES`.
+    /// `None` leaves conversational replies off.
+    pub fn set_replies(&mut self, replies: Option<Arc<horbm_prefix::PrefixReplies>>) {
+        self.replies = replies;
+    }
+
+    /// Utterances in the reply table. Zero when it is off.
+    pub fn replies_count(&self) -> u64 {
+        self.replies
+            .as_ref()
+            .map(|table| table.len() as u64)
+            .unwrap_or(0)
     }
 
     pub(crate) fn with_trace(mut self, trace: Arc<EarTrace>) -> Self {
@@ -226,6 +243,100 @@ impl HorbmMind {
     pub fn research_follow_up(&mut self) -> Option<horbm::ResearchFollowUp> {
         self.engine.brain_mut().research_follow_up()
     }
+
+    /// One spoken line for every answer path.
+    ///
+    /// Order: a strong pack hit on a short line, then a confident knowledge
+    /// card, then a weaker pack hit, then exactly `I don't know.`.
+    fn answer_heard(&mut self, heard: &str, ear: Option<horbm::Heard>) -> Result<TurnOut, String> {
+        if let Some(hit) = self.replies.as_ref().and_then(|table| table.strong(heard)) {
+            return Ok(self.finish(ear, pack_out(&hit.text)));
+        }
+        let mut out = self.from_cards(heard, ear);
+        let from_card = out.sources.iter().any(|source| source.starts_with("card:"));
+        if from_card && !self.engine.accepts_card(heard) {
+            out = miss_keeping(out);
+        }
+        if out.reply.trim() == horbm::UNKNOWN_REPLY {
+            if let Some(hit) = self.replies.as_ref().and_then(|table| table.weak(heard)) {
+                let _ = self.take_gap_for(heard);
+                out = pack_out(&hit.text);
+            }
+        }
+        Ok(self.finish(ear, out))
+    }
+
+    fn from_cards(&mut self, heard: &str, ear: Option<horbm::Heard>) -> TurnOut {
+        let out = self.engine.turn_with_ear(heard, ear);
+        let meta = self.engine.mood_meta();
+        let (first_clause, rest) = crate::mouth::clause_pair(&out.reply);
+        TurnOut {
+            reply: out.reply,
+            intent_json: format!("\"{}\"", meta.intent),
+            arm_json: "null".into(),
+            propensity: out.propensity,
+            evidence: out.evidence,
+            sources: out.sources,
+            violations: out.violations,
+            lookup_us: out.lookup_us,
+            took_us: out.took_us,
+            mood: Pad {
+                arousal: out.mood.arousal,
+                valence: out.mood.valence,
+                dominance: out.mood.dominance,
+            },
+            empathy_e: meta.e,
+            prosody_rate: meta.rate,
+            prosody_energy: meta.energy,
+            prosody_pitch_st: meta.pitch_st,
+            prosody_pause_ms: meta.pause_ms,
+            first_clause,
+            rest,
+        }
+    }
+
+    fn finish(&self, ear: Option<horbm::Heard>, mapped: TurnOut) -> TurnOut {
+        if let Some(trace) = &self.trace {
+            trace.record(ear, &mapped);
+        }
+        mapped
+    }
+}
+
+fn pack_out(reply: &str) -> TurnOut {
+    let (first_clause, rest) = crate::mouth::clause_pair(reply);
+    TurnOut {
+        reply: reply.to_string(),
+        intent_json: "\"chat\"".into(),
+        arm_json: "null".into(),
+        propensity: 0.0,
+        evidence: vec!["pack".into()],
+        sources: vec!["pack".into()],
+        violations: 0,
+        lookup_us: 0,
+        took_us: 0,
+        mood: Pad::RESTING,
+        empathy_e: 0.0,
+        prosody_rate: 1.0,
+        prosody_energy: 1.0,
+        prosody_pitch_st: 0.0,
+        prosody_pause_ms: 0.0,
+        first_clause,
+        rest,
+    }
+}
+
+fn miss_keeping(out: TurnOut) -> TurnOut {
+    let reply = horbm::UNKNOWN_REPLY.to_string();
+    let (first_clause, rest) = crate::mouth::clause_pair(&reply);
+    TurnOut {
+        reply,
+        sources: vec!["honest:unknown".into()],
+        evidence: Vec::new(),
+        first_clause,
+        rest,
+        ..out
+    }
 }
 
 /// Index in `current` where entries newer than `seen` begin.
@@ -317,36 +428,9 @@ impl ReplyEngine for HorbmMind {
     }
 
     fn turn_heard(&mut self, heard: &str, ear: Option<horbm::Heard>) -> Result<TurnOut, String> {
-        let out = self.engine.turn_with_ear(heard, ear);
-        let meta = self.engine.mood_meta();
-        let (first_clause, rest) = crate::mouth::clause_pair(&out.reply);
-        let mapped = TurnOut {
-            reply: out.reply,
-            intent_json: format!("\"{}\"", meta.intent),
-            arm_json: "null".into(),
-            propensity: out.propensity,
-            evidence: out.evidence,
-            sources: out.sources,
-            violations: out.violations,
-            lookup_us: out.lookup_us,
-            took_us: out.took_us,
-            mood: Pad {
-                arousal: out.mood.arousal,
-                valence: out.mood.valence,
-                dominance: out.mood.dominance,
-            },
-            empathy_e: meta.e,
-            prosody_rate: meta.rate,
-            prosody_energy: meta.energy,
-            prosody_pitch_st: meta.pitch_st,
-            prosody_pause_ms: meta.pause_ms,
-            first_clause,
-            rest,
-        };
-        if let Some(trace) = &self.trace {
-            trace.record(ear, &mapped);
-        }
-        Ok(mapped)
+        // Duplex `set_answerer`, `POST /v2/say`, and half-duplex `/v1/turn`
+        // all enter here.
+        self.answer_heard(heard, ear)
     }
 
     fn tick(&mut self) -> Option<Pad> {
@@ -384,7 +468,10 @@ mod tests {
             assert_eq!(a.reply, b.reply);
             assert_eq!(a.sources, b.sources);
         }
-        assert_eq!(probed.turn("who won the match").unwrap().reply, "I don't know.");
+        assert_eq!(
+            probed.turn("who won the match").unwrap().reply,
+            "I don't know."
+        );
     }
 
     #[test]
@@ -519,6 +606,47 @@ mod tests {
         );
         assert_eq!(picked, env_dir);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_strong_pack_line_speaks_before_cards_and_a_weak_one_waits() {
+        use horbm_prefix::{Dialogue, ReplyBuilder};
+        let dir = std::env::temp_dir().join(format!("horbm-mind-replies-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dialogues = vec![Dialogue {
+            dataset: "fixture".into(),
+            id: "1".into(),
+            turns: {
+                let mut turns = Vec::new();
+                for _ in 0..4 {
+                    turns.push("How are you?".into());
+                    turns.push("Doing fine.".into());
+                }
+                for _ in 0..2 {
+                    turns.push("Who won the match?".into());
+                    turns.push("I missed it.".into());
+                }
+                turns
+            },
+        }];
+        ReplyBuilder::build_from_dialogues(&dialogues, &dir).unwrap();
+        let table = std::sync::Arc::new(horbm_prefix::PrefixReplies::load(&dir).unwrap());
+        let knowledge = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("knowledge");
+        let mut mind = HorbmMind::open(&knowledge);
+        mind.set_replies(Some(table));
+        let greet = mind.turn("how are you").unwrap();
+        assert_eq!(greet.reply, "Doing fine.");
+        assert_eq!(greet.answer_source(), "pack");
+        let kettle = mind.turn("where is the kettle").unwrap();
+        assert_eq!(kettle.reply, "The kettle is on the stove.");
+        assert_eq!(kettle.answer_source(), "card");
+        let weak = mind.turn("who won the match").unwrap();
+        assert_eq!(weak.reply, "I missed it.");
+        assert_eq!(weak.answer_source(), "pack");
+        let miss = mind.turn("what is the capital of nowhere").unwrap();
+        assert_eq!(miss.reply, "I don't know.");
+        assert_eq!(miss.answer_source(), "miss");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn names(dir: &Path) -> Vec<String> {

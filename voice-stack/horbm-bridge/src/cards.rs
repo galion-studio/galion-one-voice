@@ -437,21 +437,57 @@ impl CardEngine {
 
     /// Read-only draft lookup used to warm the card index from an early
     /// guess. Returns the id of the card that would match `text`, never its
-    /// text. It changes no state and never produces a reply.
+    /// text. It changes no state and never produces a reply. A covering hit
+    /// that fails [`Self::accepts_card`] is not drafted.
     pub fn draft_card_id(&self, text: &str) -> Option<String> {
-        card_match(&self.loaded, text).map(|hit| hit.id)
+        self.confident_match(text).map(|hit| hit.id)
     }
 
     /// Speakable knowledge-card line for that same lookup. Read only.
     /// The duplex mouth may prerender it. Dialogue text is not a result.
     /// The spoken reply is still [`Self::turn_with_ear`].
     pub fn draft_line(&self, text: &str) -> Option<(String, String)> {
-        let hit = card_match(&self.loaded, text)?;
+        let hit = self.confident_match(text)?;
         let line = speakable_line(&hit.gist)?;
         if line.trim().is_empty() {
             return None;
         }
         Some((hit.id, line))
+    }
+
+    /// True when a card hit is specific enough to speak.
+    ///
+    /// An exact title or alias passes. A covering hit passes when
+    /// [`horbm::CardFind::confident`] says so. A prose card passes when the
+    /// query has a content word other than "name" and the line is short.
+    /// "what's your name" against a long verse is false. The kettle note
+    /// stays true.
+    pub fn accepts_card(&self, text: &str) -> bool {
+        self.confident_match(text).is_some()
+    }
+
+    fn confident_match(&self, text: &str) -> Option<CardMatch> {
+        if let Some(hit) = self.loaded.json.find(text) {
+            if !hit.confident() {
+                return None;
+            }
+            return Some(CardMatch {
+                id: hit.id,
+                gist: hit.gist,
+            });
+        }
+        let reply = self.loaded.prose.answer(text);
+        if !prose_confident(text, &reply) {
+            return None;
+        }
+        let id = reply
+            .sources
+            .iter()
+            .find_map(|source| source.strip_prefix("card:"))?;
+        Some(CardMatch {
+            id: id.to_string(),
+            gist: reply.text,
+        })
     }
 
     pub fn mood_meta(&self) -> horbm::MoodMeta {
@@ -617,6 +653,19 @@ fn clean_id(raw: &str) -> String {
         .collect::<String>()
         .trim_matches('-')
         .to_string()
+}
+
+fn prose_confident(query: &str, reply: &Reply) -> bool {
+    if reply.text.trim().is_empty() || reply.text == UNKNOWN_REPLY {
+        return false;
+    }
+    let words = reply.text.split_whitespace().count();
+    if words == 0 || words > 40 {
+        return false;
+    }
+    tokens(query).iter().any(|term| {
+        term.len() >= 3 && !matches!(term.as_str(), "name" | "names" | "thing" | "things")
+    })
 }
 
 fn tokens(query: &str) -> Vec<String> {

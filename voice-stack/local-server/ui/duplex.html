@@ -257,7 +257,16 @@ function onMessage(event) {
     if (msg.type === "duplex" && (msg.event === "speak_start" || msg.event === "first_audio")) {
       setState("speaking");
     }
-    if (msg.type === "duplex" && msg.event === "eot") setState("thinking");
+    if (msg.type === "duplex" && msg.event === "eot") {
+      heard = msg.text || "";
+      debug.textContent = "heard: " + heard;
+      setState("thinking");
+    }
+    if (msg.type === "turn") {
+      debug.textContent = "heard: " + heard
+        + "\nsource: " + (msg.source || "")
+        + "\nreply: " + (msg.reply || "");
+    }
     return;
   }
   event.data.arrayBuffer().then((buf) => {
