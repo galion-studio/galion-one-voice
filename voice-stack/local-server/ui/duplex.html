@@ -257,7 +257,9 @@ function onMessage(event) {
     if (msg.type === "duplex" && (msg.event === "speak_start" || msg.event === "first_audio")) {
       setState("speaking");
     }
-    if (msg.type === "duplex" && msg.event === "eot") setState("thinking");
+    if (msg.type === "duplex" && msg.event === "eot") {
+      setState("thinking");
+    }
     return;
   }
   event.data.arrayBuffer().then((buf) => {

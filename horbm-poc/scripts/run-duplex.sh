@@ -9,6 +9,7 @@
 #   GALION_VOSK_MODEL        vosk model directory (am/final.mdl, conf/model.conf)
 # Optional:
 #   GALION_PREFIX_INDEX      prefix.fst or its directory. Missing stays off.
+#   GALION_CONVO_REPLIES     replies.fst, replies.pack, or their directory. Unset stays off.
 #   GALION_VOSK_LIB          libvosk.so
 #   HORBM_DATA               piper/matcha files. Default: horbm-poc/data
 #   GALION_DUPLEX_MOUTH      piper (default), matcha, or stub

@@ -68,6 +68,20 @@ pub struct TurnOut {
     pub rest: String,
 }
 
+impl TurnOut {
+    /// `pack` when the conversational table spoke, `miss` for exactly
+    /// `I don't know.`, otherwise `card`.
+    pub fn answer_source(&self) -> &'static str {
+        if self.sources.iter().any(|source| source == "pack") {
+            "pack"
+        } else if self.reply.trim() == horbm::UNKNOWN_REPLY {
+            "miss"
+        } else {
+            "card"
+        }
+    }
+}
+
 pub trait ReplyEngine: Send {
     fn name(&self) -> &str;
     fn turn(&mut self, heard: &str) -> Result<TurnOut, String>;

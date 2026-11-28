@@ -114,6 +114,10 @@ pub struct AppState {
     pub duplex_home: bool,
     /// `on` when `GALION_PREFIX_INDEX` loaded, otherwise `off`.
     pub prefix_index: &'static str,
+    /// `on` when `GALION_CONVO_REPLIES` loaded, otherwise `off`.
+    pub convo_replies: &'static str,
+    /// Utterances in that reply table. Zero when it is off.
+    pub convo_replies_count: u64,
 }
 
 #[derive(Clone)]
@@ -235,6 +239,8 @@ pub async fn start(
         None,
         false,
         false,
+        "off",
+        0,
     )
     .await
 }
@@ -249,6 +255,8 @@ pub(crate) async fn start_bound(
     host: Option<Arc<crate::host::HostSession>>,
     duplex_home: bool,
     prefix_on: bool,
+    convo_replies: &'static str,
+    convo_replies_count: u64,
 ) -> Result<Running, ServeError> {
     let (listener, bound) = bind_listener(addr).await?;
     let state = app_state(
@@ -260,6 +268,8 @@ pub(crate) async fn start_bound(
         ui_dir.clone(),
         duplex_home,
         prefix_on,
+        convo_replies,
+        convo_replies_count,
     );
     let app = router(state, ui_dir);
     let stop = Arc::new(Notify::new());
@@ -290,6 +300,8 @@ pub async fn serve_until_ctrl_c(
     host: Arc<crate::host::HostSession>,
     duplex_home: bool,
     prefix_on: bool,
+    convo_replies: &'static str,
+    convo_replies_count: u64,
 ) -> Result<(), ServeError> {
     let running = start_bound(
         addr,
@@ -301,6 +313,8 @@ pub async fn serve_until_ctrl_c(
         Some(Arc::clone(&host)),
         duplex_home,
         prefix_on,
+        convo_replies,
+        convo_replies_count,
     )
     .await?;
     eprintln!(
@@ -367,6 +381,8 @@ fn app_state(
     ui: PathBuf,
     duplex_home: bool,
     prefix_on: bool,
+    convo_replies: &'static str,
+    convo_replies_count: u64,
 ) -> AppState {
     let http_pipe = Arc::new(Mutex::new((factory)()));
     AppState {
@@ -381,6 +397,8 @@ fn app_state(
         stage: crate::voice_http::new_stage(),
         duplex_home,
         prefix_index: if prefix_on { "on" } else { "off" },
+        convo_replies: if convo_replies == "on" { "on" } else { "off" },
+        convo_replies_count,
     }
 }
 
@@ -438,8 +456,11 @@ fn health_json(
     info: &crate::pipeline::PipeInfo,
     duplex: bool,
     prefix_index: &str,
+    convo_replies: &str,
+    convo_replies_count: u64,
 ) -> String {
     let prefix_index = if prefix_index == "on" { "on" } else { "off" };
+    let convo_replies = if convo_replies == "on" { "on" } else { "off" };
     serde_json::json!({
         "ok": true,
         "schema": SCHEMA,
@@ -447,6 +468,8 @@ fn health_json(
         "loopback": true,
         "duplex": duplex,
         "prefix_index": prefix_index,
+        "convo_replies": convo_replies,
+        "convo_replies_count": convo_replies_count,
         "voice_ref": voice_ref,
         "samantha_ref": voice_ref,
         "vad": info.vad_backend,
@@ -475,6 +498,8 @@ async fn health(State(app): State<AppState>) -> impl IntoResponse {
         &info,
         app.duplex_home,
         app.prefix_index,
+        app.convo_replies,
+        app.convo_replies_count,
     );
     (
         StatusCode::OK,
@@ -1067,10 +1092,14 @@ mod tests {
             },
             false,
             "off",
+            "off",
+            0,
         );
         assert!(piper.contains("\"mouth\":\"piper\""));
         assert!(piper.contains("\"duplex\":false"));
         assert!(piper.contains("\"prefix_index\":\"off\""));
+        assert!(piper.contains("\"convo_replies\":\"off\""));
+        assert!(piper.contains("\"convo_replies_count\":0"));
         assert!(piper.contains("\"mind\":\"horbm\""));
         assert!(piper.contains("\"knowledge_cards\":1506"));
         assert!(piper.contains("\"voice\":\"ljspeech\""));
@@ -1093,9 +1122,13 @@ mod tests {
             },
             true,
             "on",
+            "on",
+            12,
         );
         assert!(s711.contains("\"duplex\":true"));
         assert!(s711.contains("\"prefix_index\":\"on\""));
+        assert!(s711.contains("\"convo_replies\":\"on\""));
+        assert!(s711.contains("\"convo_replies_count\":12"));
         assert!(s711.contains("\"mouth\":\"s711\""));
         assert!(s711.contains("\"voice\":\"s711\""));
         assert!(s711.contains("\"clone\":\"selected\""));
