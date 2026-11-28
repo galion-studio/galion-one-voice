@@ -1,0 +1,5 @@
+# CHIMERA's crate is edition 2024. rustc 1.83 cannot compile it.
+# Same pin as horbm-poc/s1-chimera on cursor/s1-chimera-horbm-71d4.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"

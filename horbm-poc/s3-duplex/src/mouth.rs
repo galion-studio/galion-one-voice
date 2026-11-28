@@ -1,12 +1,10 @@
 //! Mouth plug. One call is one 80 ms chunk (1 280 samples, 16 kHz, mono s16).
 //!
-//! [`Mouth`] is the seam for later crates:
-//! - `horbm-poc/m1-mouth` implements this for Piper (`--mouth piper`)
-//! - `horbm-poc/m2-expressive` replaces [`ChunkKind::Backchannel`]
-//!
-//! This workspace ships CHIMERA (`--mouth chimera`, the default) and the
-//! tone stub (`--mouth stub` or `--stub-mouth`). Piper is named and refused
-//! until that crate is a workspace member. No samples are invented for it.
+//! [`Mouth`] is the seam:
+//! - `horbm-poc/m1-mouth` speaks Matcha (`--mouth matcha`, the default) or Piper
+//! - `horbm-poc/m2-expressive` plays [`ChunkKind::Backchannel`]
+//! - CHIMERA is `--mouth chimera`
+//! - the tone stub is `--mouth stub` or `--stub-mouth`
 
 use crate::{FRAME_SAMPLES, SAMPLE_RATE};
 
@@ -73,6 +71,31 @@ pub trait Mouth {
     fn renders(&self) -> u64 {
         0
     }
+
+    /// Name written on each reply in the JSONL log.
+    fn name(&self) -> &str {
+        "stub"
+    }
+
+    /// Wall time from the speech request to the first audible samples.
+    /// `None` until those samples exist. Not a benchmark by itself.
+    fn first_audio_ms(&self) -> Option<u64> {
+        None
+    }
+
+    /// Another frame of an utterance whose stored guess frame was still
+    /// silent. `None` means the loop plays the stored frame.
+    fn pull_open(&mut self) -> Option<MouthChunk> {
+        None
+    }
+
+    /// Next frame of a nod already started. `None` when the gesture is done.
+    fn pull_nod(&mut self) -> Option<MouthChunk> {
+        None
+    }
+
+    /// Drop a nod that has not finished. Speech is left alone.
+    fn end_nod(&mut self) {}
 }
 
 impl Mouth for Box<dyn Mouth> {
@@ -91,6 +114,26 @@ impl Mouth for Box<dyn Mouth> {
     fn renders(&self) -> u64 {
         (**self).renders()
     }
+
+    fn name(&self) -> &str {
+        (**self).name()
+    }
+
+    fn first_audio_ms(&self) -> Option<u64> {
+        (**self).first_audio_ms()
+    }
+
+    fn pull_open(&mut self) -> Option<MouthChunk> {
+        (**self).pull_open()
+    }
+
+    fn pull_nod(&mut self) -> Option<MouthChunk> {
+        (**self).pull_nod()
+    }
+
+    fn end_nod(&mut self) {
+        (**self).end_nod();
+    }
 }
 
 /// Tone mouth. Speech is a windowed 180 Hz tone. A nod uses the same
@@ -98,11 +141,17 @@ impl Mouth for Box<dyn Mouth> {
 #[derive(Debug, Default)]
 pub struct StubMouth {
     cancels: u32,
+    renders: u64,
+    first_audio_ms: Option<u64>,
 }
 
 impl StubMouth {
     pub fn new() -> Self {
-        Self { cancels: 0 }
+        Self {
+            cancels: 0,
+            renders: 0,
+            first_audio_ms: None,
+        }
     }
 
     pub fn cancels(&self) -> u32 {
@@ -112,6 +161,11 @@ impl StubMouth {
 
 impl Mouth for StubMouth {
     fn speak_chunk(&mut self, chunk: SpeakChunk<'_>) -> MouthChunk {
+        self.renders = self.renders.saturating_add(1);
+        let started = std::time::Instant::now();
+        if chunk.kind == ChunkKind::Speech && chunk.index == 0 {
+            self.first_audio_ms = None;
+        }
         if chunk.text.trim().is_empty() {
             return MouthChunk::silence();
         }
@@ -129,11 +183,28 @@ impl Mouth for StubMouth {
             let phase = 2.0 * std::f32::consts::PI * hz * (index as f32) / rate;
             *sample = (peak * window * phase.sin()).round() as i16;
         }
-        MouthChunk { pcm }
+        let chunk = MouthChunk { pcm };
+        if chunk.audible() && self.first_audio_ms.is_none() {
+            self.first_audio_ms = Some(started.elapsed().as_millis() as u64);
+        }
+        chunk
     }
 
     fn cancel(&mut self) {
         self.cancels = self.cancels.saturating_add(1);
+        self.first_audio_ms = None;
+    }
+
+    fn renders(&self) -> u64 {
+        self.renders
+    }
+
+    fn name(&self) -> &str {
+        "stub"
+    }
+
+    fn first_audio_ms(&self) -> Option<u64> {
+        self.first_audio_ms
     }
 }
 
@@ -158,6 +229,7 @@ mod tests {
         assert!(nod.audible());
         assert!(nod.peak() <= 110, "nod peak {}", nod.peak());
         assert_eq!(mouth.cancels(), 0);
+        assert_eq!(mouth.renders(), 2);
         mouth.cancel();
         assert_eq!(mouth.cancels(), 1);
     }

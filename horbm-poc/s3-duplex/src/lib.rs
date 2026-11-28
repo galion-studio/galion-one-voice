@@ -1,19 +1,22 @@
 //! Duplex-feel loop for the HORBM proof of concept.
 //!
 //! One tick is one 80 ms frame at 16 kHz. The ear and the mouth share that
-//! clock. The mouth is CHIMERA: `s2-speak` turns text into gestures, `s1-chimera`
-//! hums the backchannel. [`Mouth`] is the plug for `m1-mouth` (Piper) and
-//! `m2-expressive` (the nod). The brain is an in-memory English prefix hook plus
-//! the covering-card check. A miss is exactly [`MISS`].
+//! clock. The default mouth is Matcha through sherpa-onnx, on its own worker
+//! so the tick does not wait. `--mouth piper` is the same worker. `--mouth
+//! chimera` keeps the physical mouth. A nod is an `m2-expressive` gesture
+//! whose F0 contour is written to `VoiceSource.f0`. The brain is an in-memory
+//! English prefix hook plus the covering-card check. A miss is exactly [`MISS`].
 //!
-//! No GPU, no socket, no Ollama. Numbers in [`measure`] are from this process.
+//! No GPU, no socket, no paid API. Timing belongs on the laptop, not here.
 
 mod backchannel;
 mod chimera_mouth;
 mod duplex;
 mod eot;
+mod live;
 mod measure;
 mod mouth;
+mod neural;
 mod partials;
 mod prefix;
 mod prosody;
@@ -22,7 +25,7 @@ mod vosk;
 mod wav;
 
 pub use chimera_mouth::ChimeraSpeak;
-pub use duplex::{gap_ms, Duplex, Event, FrameOut};
+pub use duplex::{gap_ms, Duplex, Event, FrameOut, SpeechCut};
 pub use measure::{measure, measure_with, Report};
 pub use mouth::{ChunkKind, Mouth, MouthChunk, SpeakChunk, StubMouth};
 pub use partials::{Partials, ScriptedPartials};

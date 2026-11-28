@@ -112,7 +112,7 @@ fn run() -> Result<(), String> {
 fn mouth_kind(name: Option<&str>, stub: bool) -> Result<MouthKind, String> {
     let kind = match name {
         Some(name) => parse_mouth(name)?,
-        None => MouthKind::Chimera,
+        None => MouthKind::Matcha,
     };
     if stub && name.is_some() && kind != MouthKind::Stub {
         return Err("--stub-mouth and --mouth disagree".into());
@@ -143,12 +143,14 @@ fn drive(
     if let Some(path) = partials {
         let cues = load_partials(path)?;
         let mut duplex = Duplex::new(mouth, ScriptedPartials::new(cues), PrefixIndex::fixture());
+        duplex.set_cut(kind.cut());
         duplex.set_finish(true);
         let spoken = pump(&mut duplex, pcm, log)?;
         write_out(out_path, &spoken)
     } else if let Some(model) = model {
         let ear = VoskPartials::open(model, lib)?;
         let mut duplex = Duplex::new(mouth, ear, PrefixIndex::fixture());
+        duplex.set_cut(kind.cut());
         duplex.set_finish(true);
         let spoken = pump(&mut duplex, pcm, log)?;
         write_out(out_path, &spoken)
@@ -183,12 +185,14 @@ fn drive_mic(
     let result = if let Some(path) = partials {
         let cues = load_partials(path)?;
         let mut duplex = Duplex::new(mouth, ScriptedPartials::new(cues), PrefixIndex::fixture());
+        duplex.set_cut(kind.cut());
         duplex.set_finish(true);
         let spoken = pump_reader(&mut duplex, &mut stdout, log)?;
         write_out(out_path, &spoken)
     } else if let Some(model) = model {
         let ear = VoskPartials::open(model, lib)?;
         let mut duplex = Duplex::new(mouth, ear, PrefixIndex::fixture());
+        duplex.set_cut(kind.cut());
         duplex.set_finish(true);
         let spoken = pump_reader(&mut duplex, &mut stdout, log)?;
         write_out(out_path, &spoken)
@@ -254,15 +258,11 @@ fn drain<M: Mouth, P: Partials>(
     logged: &mut usize,
     log: &mut dyn Write,
 ) -> Result<(), String> {
-    let silence = [0i16; FRAME_SAMPLES];
-    let mut guard = 0u32;
-    while duplex.talking() && guard < 125 {
-        let out = duplex
-            .tick(&silence)
-            .map_err(|got| format!("frame is {got} samples"))?;
-        spoken.extend_from_slice(&out.pcm);
+    // The input may end while the ear is still voiced. Keep the 80 ms clock
+    // running until the reply has started and the mouth has finished it.
+    for frame in duplex.follow(125) {
+        spoken.extend_from_slice(&frame.pcm);
         write_new(duplex.events(), logged, log)?;
-        guard += 1;
     }
     Ok(())
 }
@@ -364,7 +364,7 @@ fn print_help() {
         "horbm-duplex-poc\n\
          \n\
          --measure                         synthetic two-sided gate, prints numbers\n\
-         --mouth chimera|piper|stub        chimera is the default; piper is not linked\n\
+         --mouth matcha|piper|chimera|stub matcha is the default\n\
          --stub-mouth                      same as --mouth stub\n\
          --dict <cmudict>                  optional CMUdict (.txt or .gz); else letter-to-sound\n\
          --wav <file.wav>                  16-bit PCM (resampled to 16 kHz mono)\n\
@@ -375,8 +375,12 @@ fn print_help() {
          --mic                             arecord on the default device, or an error\n\
          --log <file.jsonl>                events (default stdout)\n\
          \n\
-         The loop is one thread. OMP_NUM_THREADS and OPENBLAS_NUM_THREADS are set to 2\n\
-         before Vosk loads. A card miss is exactly \"I don't know.\" No socket is bound.\n\
-         Exit 0 is the gate or a finished file. Exit 1 is a failed gate or a bad argument."
+         The ear loop is one thread. Matcha and Piper synthesize on a sherpa worker\n\
+         so a tick does not wait on ONNX. OMP_NUM_THREADS and OPENBLAS_NUM_THREADS\n\
+         are set to 2 before Vosk loads. A card miss is exactly \"I don't know.\"\n\
+         No socket is bound.\n\
+         Exit 0 is the gate or a finished file. Exit 1 is a failed gate, a missing\n\
+         voice, or a bad argument. Timing is for the laptop; this binary only\n\
+         records mouth and first_audio_ms on each reply."
     );
 }

@@ -78,8 +78,6 @@ enum Shape {
 struct Trial {
     words: &'static [&'static str],
     shape: Shape,
-    /// First clause, or the miss line.
-    expect: &'static str,
     guess: bool,
 }
 
@@ -95,14 +93,28 @@ pub fn measure() -> Report {
 }
 
 pub fn measure_with(kind: MouthKind) -> Result<Report, String> {
-    if kind == MouthKind::Piper {
-        return Err(
-            "mouth piper is not linked. horbm-poc/m1-mouth implements Mouth; this workspace does not invent Piper audio."
-                .into(),
-        );
-    }
     crate::cap_blas_threads();
+    // Fail here when the voice files are missing. The trials open the mouth again.
+    drop(open_mouth(kind, None)?);
     Ok(measure_kind(kind))
+}
+
+fn expected_reply(kind: MouthKind, words: &[&str]) -> String {
+    let (gist, atomic) = match words {
+        ["are", "you", "here"] => ("Right here.", true),
+        ["where", "is", "the", "kettle"] => ("The kettle is on the hob.", false),
+        _ => (MISS, true),
+    };
+    match kind.cut() {
+        crate::SpeechCut::Words2 => crate::prefix::first_clause(gist, atomic).0,
+        crate::SpeechCut::Clause => {
+            if atomic {
+                gist.to_string()
+            } else {
+                m1_mouth::clause_cut(gist).0
+            }
+        }
+    }
 }
 
 fn measure_kind(kind: MouthKind) -> Report {
@@ -110,61 +122,51 @@ fn measure_kind(kind: MouthKind) -> Report {
         Trial {
             words: &["where", "is", "the", "kettle"],
             shape: Shape::Strong,
-            expect: "The kettle",
             guess: true,
         },
         Trial {
             words: &["are", "you", "here"],
             shape: Shape::Strong,
-            expect: "Right here.",
             guess: true,
         },
         Trial {
             words: &["who", "won", "the", "match"],
             shape: Shape::Strong,
-            expect: MISS,
             guess: false,
         },
         Trial {
             words: &["where", "is", "the", "kettle"],
             shape: Shape::Strong,
-            expect: "The kettle",
             guess: true,
         },
         Trial {
             words: &["where", "is", "the", "kettle"],
             shape: Shape::Mild,
-            expect: "The kettle",
             guess: true,
         },
         Trial {
             words: &["are", "you", "here"],
             shape: Shape::Mild,
-            expect: "Right here.",
             guess: true,
         },
         Trial {
             words: &["who", "won", "the", "match"],
             shape: Shape::Mild,
-            expect: MISS,
             guess: false,
         },
         Trial {
             words: &["are", "you", "here"],
             shape: Shape::Mild,
-            expect: "Right here.",
             guess: true,
         },
         Trial {
             words: &["are", "you", "here"],
             shape: Shape::Rise,
-            expect: "Right here.",
             guess: true,
         },
         Trial {
             words: &["where", "is", "the", "kettle"],
             shape: Shape::Rise,
-            expect: "The kettle",
             guess: true,
         },
     ];
@@ -182,10 +184,13 @@ fn measure_kind(kind: MouthKind) -> Report {
         let (duplex, outs, elapsed) = run(kind, &frames, cues, &mut mouth_us);
         tick += elapsed;
         let speak = duplex.events().iter().find_map(|event| match event {
-            Event::SpeakStart { text, gap_ms, t_ms } => Some((text.as_str(), *gap_ms, *t_ms)),
+            Event::SpeakStart {
+                text, gap_ms, t_ms, ..
+            } => Some((text.as_str(), *gap_ms, *t_ms)),
             _ => None,
         });
         let (text, gap, speak_at) = speak.unwrap_or(("missing", 0, 0));
+        let expect = expected_reply(kind, trial.words);
         let expect_gap = match trial.shape {
             Shape::Mild => 160,
             Shape::Strong | Shape::Rise => 80,
@@ -193,7 +198,7 @@ fn measure_kind(kind: MouthKind) -> Report {
         };
         assert_eq!(
             text,
-            trial.expect,
+            expect,
             "words {:?} json {}",
             trial.words,
             duplex.jsonl()
@@ -241,7 +246,6 @@ fn measure_kind(kind: MouthKind) -> Report {
     let flat = Trial {
         words: &["where", "is", "the", "kettle"],
         shape: Shape::Flat,
-        expect: "The kettle",
         guess: true,
     };
     let (frames, cues) = script(flat.words, Shape::Flat, 9);
@@ -430,6 +434,7 @@ fn run(
 ) {
     let mouth = open_mouth(kind, None).expect("mouth");
     let mut duplex = Duplex::new(mouth, ScriptedPartials::new(cues), PrefixIndex::fixture());
+    duplex.set_cut(kind.cut());
     let started = Instant::now();
     let mut outs = Vec::with_capacity(frames.len());
     for frame in frames {
