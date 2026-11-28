@@ -1,10 +1,13 @@
 # S3 duplex loop
 
 CPU cascade that shares one 80 ms clock between the ear and the mouth.
-S1 (`s1-chimera`) and S2 (`s2-speak`) are in this workspace. The mouth is
-CHIMERA: S2 turns text into gestures, S1 hums the backchannel. `--mouth stub`
-and `--stub-mouth` keep the tone. A miss is exactly `I don't know.`
-No GPU, no socket, no Ollama, no GitHub Actions.
+S1, S2, the Matcha/Piper mouth, and the expressive gestures are in this
+workspace. `--mouth matcha` is the default. `--mouth piper` is the same
+sherpa worker. `--mouth chimera` keeps the physical mouth. `--mouth stub`
+and `--stub-mouth` keep the tone. A nod is an m2 gesture, and each frame's
+F0 is written to `VoiceSource.f0`. A miss is exactly `I don't know.`
+No GPU, no socket, no paid API, no GitHub Actions. R3 was not timed on the
+cloud VM. The laptop commands are the gate.
 
 This file is the research, the plan, what was built, and how to measure it.
 The numbers at the bottom were measured on the agent VM. They are hints.
@@ -56,9 +59,9 @@ Cascades that already feel full-duplex, and the idea taken from each:
 
 The body is CHIMERA
 ([chimera-vocal-synth](https://github.com/jamesondh/chimera-vocal-synth), MIT,
-pinned `68b4bc7b`). This crate does not vendor it. Piper (`m1-mouth`) and the
-nonverbal layer (`m2-expressive`) are not in this workspace. `--mouth piper`
-exits 1 and does not invent audio. `ChunkKind::Backchannel` is the nod seam.
+pinned `68b4bc7b`). This crate does not vendor it. Matcha and Piper speak
+through sherpa-onnx (`m1-mouth`, Apache-2.0). The nod is `m2-expressive`.
+`ChunkKind::Backchannel` does not enter the speech mouth.
 
 ## 2. Plan
 
@@ -75,8 +78,11 @@ One 80 ms tick does both bands:
 3. Streaming partial for this frame. Scripted cues in the test. Libvosk
    when `--vosk-model` is set. Empty if neither is set: no invented line.
 4. Prefix guess while the user still holds the floor. One card owns the
-   words heard so far, or there is no guess. The first clause (at most two
-   words) is rendered and stored. It is not played yet.
+   words heard so far, or there is no guess. CHIMERA and the stub render
+   the first two words and store that frame. Matcha and Piper render the
+   first clause (comma or phrase boundary, about 3 to 5 words) on the
+   sherpa worker and store whatever frame is already ready. It is not
+   played yet.
 5. End of turn uses the `eot.toml` branches. Strong fall or a rise yields
    at 80 ms of pause. A mild fall yields at 160 ms and the 80 ms frame is
    the nod (`mm-hm` at rest). An unfinished word or a filler holds until
@@ -87,20 +93,22 @@ One 80 ms tick does both bands:
    frame-start of the answer minus frame-start of the last voiced frame.
 
 `Mouth::speak_chunk` is the plug. `index` 0 starts an utterance. A
-`Backchannel` chunk is a second CHIMERA voice on the `/m/` hum (volume 0.7,
-F0 150 Hz through `BodyFrame`), so it does not move the speech articulator.
-`cancel` drops the gestural score. The stub, behind `--stub-mouth`, still
-tones speech at peak 4000 and nods at peak ≤ 110.
+`Backchannel` chunk is an m2 gesture (breath, laugh, sigh, mm-hm). The
+speech mouth is not moved. Each gesture frame's F0 goes to `VoiceSource.f0`,
+so a sigh falls and mm-hm rises across the gesture. Quiet hold ticks pull
+the rest of that gesture. A yield drops it and speaks. `cancel` drops the
+speech and the gesture. The stub, behind `--stub-mouth`, still tones speech
+at peak 4000 and nods at peak ≤ 110.
 
-The speech path is `Speaker::start_at` / `next_chunk` in `s2-speak`, at
+CHIMERA speech is `Speaker::start_at` / `next_chunk` in `s2-speak`, at
 16 kHz (1280 samples), lead 0 so the word is inside the first 80 ms. The
 offline `s2-say` path stays at 48 kHz with the 50 ms chimera-cli lead.
-`--mouth chimera` is the default. `--dict` loads CMUdict; without it the
-mouth uses CHIMERA's letter-to-sound rules. The measure gate does not
-download a dictionary.
+`--mouth matcha` is the default. `--dict` loads CMUdict for CHIMERA; without
+it that mouth uses letter-to-sound. Matcha and Piper use the fetched lexicon.
 
-JSONL events for the 7881 panel: `partial`, `guess`, `eot`, `speak_start`,
-`backchannel`, `barge_in`. Each line has `t_ms`.
+JSONL events: `partial`, `guess`, `eot`, `speak_start`, `first_audio`,
+`backchannel`, `barge_in`. Each line has `t_ms`. `speak_start` has `mouth`.
+`first_audio` has `first_audio_ms`.
 
 ## 3. What was built
 
@@ -111,8 +119,10 @@ workspace.
 horbm-poc/s3-duplex/
   src/lib.rs            clocks
   src/mouth.rs          trait, stub, Box<dyn Mouth>
-  src/chimera_mouth.rs  s2 text path + s1 mm-hm hum
-  src/select.rs         --mouth chimera|piper|stub
+  src/chimera_mouth.rs  s2 text path, kept for --mouth chimera
+  src/neural.rs         Matcha/Piper worker, tick only copies
+  src/live.rs           speech mouth plus the m2 nod
+  src/select.rs         --mouth matcha|piper|chimera|stub
   src/prosody.rs        energy, pitch
   src/eot.rs            eot.toml branches
   src/backchannel.rs    nods and the lexicon
@@ -125,7 +135,7 @@ horbm-poc/s3-duplex/
   src/main.rs           --measure, --wav, --out, --mic
 ```
 
-Binary: `horbm-duplex-poc`. One thread. Before Vosk loads, `OMP_NUM_THREADS`
+Binary: `horbm-duplex-poc`. The ear loop is one thread. Matcha and Piper add one sherpa worker. Before Vosk loads, `OMP_NUM_THREADS`
 and `OPENBLAS_NUM_THREADS` are set to 2. `--mic` runs `arecord` on the
 default device or exits with an error. Nothing binds a port.
 
@@ -200,49 +210,87 @@ One file run, not part of the gate. Input `/tmp/user-kettle.wav` (0.96 s,
 samples, 2.72 s, 16 kHz mono, peak 14109, whole-file RMS 1940.3, first
 non-zero sample at 0.646 s, last at 2.506 s. The log said
 `speak_start` text `The kettle`, `gap_ms` 80. `--mouth piper --measure`
-exited 1.
+exited 1 because Piper was not linked yet. It is linked now.
 
 ## 5. Laptop commands
 
-Ubuntu WSL, from the workspace directory. No GitHub Actions. The real gate
-is the second command. It prints `pass=true` or exits 1.
+Ubuntu WSL, repo at `/mnt/g/galion/work/`. No GitHub Actions. Nothing binds
+a port. Nothing listens unless you pass `--mic`.
+
+Fetch first. The files land in `horbm-poc/data/` and `s2-speak/data/`, which
+are gitignored. Do not commit them.
+
+```bash
+cd /mnt/g/galion/work/horbm-poc
+bash m1-mouth/scripts/fetch-voice.sh
+bash m1-mouth/scripts/fetch-matcha.sh
+bash m1-mouth/scripts/fetch-asr.sh
+bash s2-speak/scripts/fetch-dict.sh
+bash m2-expressive/fetch.sh
+```
+
+Exit 0 means the files are on disk. Any other status means the download
+failed and nothing was measured.
+
+Logic, then the gate. `cargo test` compiles and runs the unit tests, including
+the CHIMERA integration gate. `--measure` is one mouth at a time. Matcha is
+the default.
 
 ```bash
 cd /mnt/g/galion/work/horbm-poc
 cargo test --release -- --nocapture
 cargo run --release -p horbm-duplex-poc -- --measure
+cargo run --release -p horbm-duplex-poc -- --measure --mouth piper
+cargo run --release -p horbm-duplex-poc -- --measure --mouth chimera
+cargo run --release -p horbm-duplex-poc -- --measure --mouth stub
 ```
 
-Exit 0 is PASS (`pass=true`). Exit 1 is a failed gate, a missing file, or
-`--mouth piper` (that crate is not linked). Nothing binds a port. Nothing
-listens unless you pass `--mic`.
+Exit codes:
 
-Offline WAV. The input stays where you point. `--out` is what the mouth
-played, including the reply finished after the input ends. Do not commit
-either file. Partials are JSONL lines `{"t_ms":0,"text":"where"}`.
+- `cargo test`: 0 means the tests passed. 101 means a test failed.
+- `--measure`: 0 means the gate passed (`pass=true`). 1 means the gate missed, the voice files are missing, or the arguments are wrong. A missing voice is not a measured miss; the process prints the missing path and exits before the trials.
+
+Matcha and Piper split the reply at the first comma or phrase boundary
+(about 3 to 5 words, not 2) and synthesize the next clause on a worker
+thread while the first clause plays. The 80 ms tick only copies a frame.
+CHIMERA and the stub still speak the two-word first piece.
+
+The JSONL line for a reply carries `mouth`. A later or same-tick
+`first_audio` line carries `first_audio_ms`, the wall time from the speech
+request to the first audible samples. That number is not measured in this
+file.
+
+WAV run, Matcha, then the word error of that file. Partials are JSONL
+`{"t_ms":0,"text":"where"}`. Do not commit the wavs.
 
 ```bash
 cd /mnt/g/galion/work/horbm-poc
+printf '%s\n' \
+  '{"t_ms":0,"text":"where"}' \
+  '{"t_ms":160,"text":"where is"}' \
+  '{"t_ms":320,"text":"where is the"}' \
+  '{"t_ms":480,"text":"where is the kettle"}' \
+  > /tmp/partials.jsonl
 cargo run --release -p horbm-duplex-poc -- \
-  --wav /tmp/user.wav \
-  --partials /tmp/partials.jsonl \
-  --out /tmp/samantha.wav \
-  --log /tmp/duplex.jsonl
-```
-
-Optional dictionary, fetched and not committed:
-
-```bash
-cd /mnt/g/galion/work/horbm-poc
-sh s2-speak/scripts/fetch-dict.sh
-cargo run --release -p horbm-duplex-poc -- \
+  --mouth matcha \
   --wav /tmp/user.wav \
   --partials /tmp/partials.jsonl \
   --dict s2-speak/data/cmudict.txt.gz \
-  --out /tmp/samantha.wav
+  --out /tmp/samantha.wav \
+  --log /tmp/duplex.jsonl
+bash m1-mouth/scripts/wer.sh /tmp/samantha.wav "The kettle is on the hob."
 ```
 
-The tone mouth, if you want the old clock without CHIMERA:
+`--wav` exit 0 means the file was written. Exit 1 means a missing input,
+a missing voice, or a bad argument. `wer.sh` exit 0 means it printed the
+JSON score. Exit 1 means the Vosk model or the wav was missing (`wer` is
+null, not measured). Exit 2 means the arguments were wrong. The same
+`wer.sh BENCH_DIR` form still scores an `m1-say --bench` directory.
+
+`--dict` is optional. Without it, CHIMERA uses letter-to-sound. Matcha and
+Piper use the lexicon from the fetch scripts, not CMUdict.
+
+The tone mouth:
 
 ```bash
 cd /mnt/g/galion/work/horbm-poc

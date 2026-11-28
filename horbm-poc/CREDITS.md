@@ -45,6 +45,38 @@ From `cargo metadata` on this workspace. None of these is a model.
 
 CMUdict, fetched by `s2-speak/scripts/fetch-dict.sh` into `s2-speak/data/` (gitignored). Carnegie Mellon University, 1993–2015. The license text shipped with CHIMERA is `public/data/CMUDICT-LICENSE.txt`: redistribution in source or binary with the copyright notice and disclaimer. That is a permissive BSD-style grant. It is a pronouncing dictionary, not a weight file. The measure gate runs without it and uses CHIMERA's letter-to-sound rules.
 
-## Not in this workspace
+## m1-mouth
 
-Piper, Matcha, Kokoro, Goldfinch, and FARGAN are not dependencies here. No weight file for any of them is downloaded. `--mouth piper` is the name `horbm-poc/m1-mouth` will fill. rubato is not linked; the duplex mouth renders CHIMERA at 16 kHz.
+Joined from `cursor/m1-piper-mouth-14d4` (`c4c4d17c`). The crate's own `CREDITS.md` is the long form. Summary:
+
+| Piece | Code license | Weights license | Grant |
+|---|---|---|---|
+| sherpa-onnx 2.0.3 and its Rust crate | Apache-2.0 | none | permissive |
+| ONNX Runtime inside the sherpa CPU library downloaded at build time | MIT | none | permissive |
+| rubato 0.16.2 | MIT OR Apache-2.0 | none | permissive |
+| serde_json | MIT OR Apache-2.0 | none | permissive |
+| Piper trainer (not compiled) | MIT | — | permissive |
+| `en_US-ljspeech-medium` voice, fetched, not committed | public domain dataset, trained from scratch (MODEL_CARD) | public domain | permissive |
+| Matcha-TTS code (not compiled) | MIT | — | permissive |
+| icefall recipe | Apache-2.0 | — | permissive |
+| Vocos code (not compiled) | MIT | — | permissive |
+| Matcha icefall weights and `vocos-22khz-univ.onnx`, fetched, not committed | Apache-2.0, per sherpa-onnx issue 4265 (21 November 2026), LJ Speech public domain | Apache-2.0 | permissive |
+| `lexicon-en-us.txt`, fetched, not committed | no SPDX line; CMUdict notice is an unrestricted grant with a request for acknowledgement | none | permissive |
+| `vosk-model-small-en-us-0.15`, fetched, not committed, used by `wer.sh` | Apache-2.0 | Apache-2.0 | permissive |
+
+espeak-ng and piper-phonemize are GPL-3.0-or-later (restrictive). This workspace does not link them. The fetch scripts delete `espeak-ng-data` from the archives. The successor Piper engine at `OHF-Voice/piper1-gpl` is GPL-3.0-or-later (restrictive) and is not used.
+
+## m2-expressive
+
+Joined from `cursor/m2-expressive-9dc2` (`dce6ea2b`). The crate's own `CREDITS.md` is the long form. Summary:
+
+| Piece | Code license | Weights license | Grant |
+|---|---|---|---|
+| Gesture scores in this crate | MIT | none | permissive |
+| CHIMERA `68b4bc7b` | MIT, Jameson Hodge | none (the airway is code) | permissive |
+| Xiph Opus FARGAN, vendored files under `m2-expressive/vendor/opus/` | BSD-3-Clause (`vendor/opus/COPYING`) | none in git | permissive |
+| FARGAN tables `fargan_data.c` / `fargan_data.h`, fetched by `fetch.sh`, not committed | published by Xiph with the Opus tree; treated as BSD-3-Clause | BSD-3-Clause | permissive |
+| rubato 0.16 | MIT OR Apache-2.0 | none | permissive |
+| cc (build only) | MIT OR Apache-2.0 | none | permissive |
+
+Goldfinch (Flock Speech) suggested the tag names and mood-scaled nonverbals. Its code and voice weights are Apache-2.0 (permissive). Its Vocos weights are MIT (permissive). Its phonemizer and espeak-ng are GPL-3.0 (restrictive) and are not used. No Flock Speech source is copied. Kokoro is not a dependency.

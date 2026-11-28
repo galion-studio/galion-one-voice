@@ -19,6 +19,7 @@ pub struct ChimeraSpeak {
     nod: ChimeraMouth,
     hum: BodyFrame,
     renders: u64,
+    first_audio_ms: Option<u64>,
 }
 
 impl ChimeraSpeak {
@@ -37,6 +38,7 @@ impl ChimeraSpeak {
             nod,
             hum,
             renders: 0,
+            first_audio_ms: None,
         })
     }
 
@@ -55,33 +57,43 @@ impl ChimeraSpeak {
 
 impl Mouth for ChimeraSpeak {
     fn speak_chunk(&mut self, chunk: SpeakChunk<'_>) -> MouthChunk {
+        let started = std::time::Instant::now();
         self.renders = self.renders.saturating_add(1);
-        if chunk.kind == ChunkKind::Backchannel {
-            return self.nod_chunk();
+        if chunk.kind == ChunkKind::Speech && chunk.index == 0 {
+            self.first_audio_ms = None;
         }
-        let text = chunk.text.trim();
-        if text.is_empty() {
-            return MouthChunk::silence();
-        }
-        if chunk.index == 0 {
-            self.speaker.cancel_speech();
-            if self
-                .speaker
-                .start_at(text, Prosody::NEUTRAL, DUPLEX_LEAD_S)
-                .is_err()
-            {
-                return MouthChunk::silence();
+        let spoken = if chunk.kind == ChunkKind::Backchannel {
+            self.nod_chunk()
+        } else {
+            let text = chunk.text.trim();
+            if text.is_empty() {
+                MouthChunk::silence()
+            } else if chunk.index == 0 {
+                self.speaker.cancel_speech();
+                if self
+                    .speaker
+                    .start_at(text, Prosody::NEUTRAL, DUPLEX_LEAD_S)
+                    .is_err()
+                {
+                    MouthChunk::silence()
+                } else {
+                    self.pull(None)
+                }
+            } else if !self.speaker.speech_open() {
+                MouthChunk::silence()
+            } else {
+                self.pull(Some(text))
             }
-            return self.pull(None);
+        };
+        if chunk.kind == ChunkKind::Speech && spoken.audible() && self.first_audio_ms.is_none() {
+            self.first_audio_ms = Some(started.elapsed().as_millis() as u64);
         }
-        if !self.speaker.speech_open() {
-            return MouthChunk::silence();
-        }
-        self.pull(Some(text))
+        spoken
     }
 
     fn cancel(&mut self) {
         self.speaker.cancel_speech();
+        self.first_audio_ms = None;
     }
 
     fn speaking(&self) -> bool {
@@ -90,6 +102,14 @@ impl Mouth for ChimeraSpeak {
 
     fn renders(&self) -> u64 {
         self.renders
+    }
+
+    fn name(&self) -> &str {
+        "chimera"
+    }
+
+    fn first_audio_ms(&self) -> Option<u64> {
+        self.first_audio_ms
     }
 }
 

@@ -1,0 +1,17 @@
+# Member of the horbm-poc workspace. Not a member of the repository root workspace.
+[package]
+name = "m1-mouth"
+description = "Piper mouth for HORBM. 80 ms frames at 16 kHz through sherpa-onnx."
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "m1-say"
+path = "src/bin/m1-say.rs"
+
+[dependencies]
+rubato = "=0.16.2"
+serde_json = "1"
+sherpa-onnx = { version = "=2.0.3", default-features = false, features = ["shared"] }

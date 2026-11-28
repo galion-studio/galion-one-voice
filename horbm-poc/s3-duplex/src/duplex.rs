@@ -15,6 +15,18 @@ use crate::prefix::{first_clause, PrefixIndex, MISS};
 use crate::prosody::Ear;
 use crate::{BARGE_LOCK_MS, DUCK_MS, FRAME_MS, FRAME_SAMPLES};
 
+/// How the first spoken piece is chosen.
+///
+/// [`SpeechCut::Words2`] is the laptop-tested CHIMERA and stub cut.
+/// [`SpeechCut::Clause`] is Matcha and Piper: a comma or a phrase
+/// boundary, about 3 to 5 words, so the first synthesis stays short
+/// without the two-word cut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpeechCut {
+    Words2,
+    Clause,
+}
+
 fn is_backchannel(text: &str) -> bool {
     crate::backchannel::is_listed_backchannel(text)
 }
@@ -39,6 +51,12 @@ pub enum Event {
         t_ms: u64,
         text: String,
         gap_ms: u64,
+        mouth: String,
+    },
+    FirstAudio {
+        t_ms: u64,
+        mouth: String,
+        first_audio_ms: u64,
     },
     Backchannel {
         t_ms: u64,
@@ -58,6 +76,7 @@ impl Event {
             | Self::Guess { t_ms, .. }
             | Self::Eot { t_ms, .. }
             | Self::SpeakStart { t_ms, .. }
+            | Self::FirstAudio { t_ms, .. }
             | Self::Backchannel { t_ms, .. }
             | Self::BargeIn { t_ms, .. } => *t_ms,
         }
@@ -84,9 +103,23 @@ impl Event {
                 "{{\"t_ms\":{t_ms},\"event\":\"eot\",\"text\":{},\"question\":{question}}}",
                 json_str(text)
             ),
-            Self::SpeakStart { t_ms, text, gap_ms } => format!(
-                "{{\"t_ms\":{t_ms},\"event\":\"speak_start\",\"text\":{},\"gap_ms\":{gap_ms}}}",
-                json_str(text)
+            Self::SpeakStart {
+                t_ms,
+                text,
+                gap_ms,
+                mouth,
+            } => format!(
+                "{{\"t_ms\":{t_ms},\"event\":\"speak_start\",\"text\":{},\"gap_ms\":{gap_ms},\"mouth\":{}}}",
+                json_str(text),
+                json_str(mouth)
+            ),
+            Self::FirstAudio {
+                t_ms,
+                mouth,
+                first_audio_ms,
+            } => format!(
+                "{{\"t_ms\":{t_ms},\"event\":\"first_audio\",\"mouth\":{},\"first_audio_ms\":{first_audio_ms}}}",
+                json_str(mouth)
             ),
             Self::Backchannel {
                 t_ms,
@@ -178,6 +211,8 @@ pub struct Duplex<M, P> {
     /// WAV can hold the whole reply. The measure gate leaves this off and
     /// keeps four remainder frames, enough for the barge.
     finish: bool,
+    cut: SpeechCut,
+    audio_logged: bool,
     log: Vec<Event>,
 }
 
@@ -202,8 +237,51 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
             onset_ms: None,
             t_ms: 0,
             finish: false,
+            cut: SpeechCut::Words2,
+            audio_logged: false,
             log: Vec::new(),
         }
+    }
+
+    /// Matcha and Piper pass [`SpeechCut::Clause`]. CHIMERA and the stub
+    /// keep the two-word cut.
+    pub fn set_cut(&mut self, cut: SpeechCut) {
+        self.cut = cut;
+    }
+
+    fn cut_line(&self, text: &str, atomic: bool) -> (String, String) {
+        match self.cut {
+            SpeechCut::Words2 => first_clause(text, atomic),
+            SpeechCut::Clause => {
+                let text = text.trim();
+                if atomic || text.is_empty() {
+                    (text.to_string(), String::new())
+                } else {
+                    m1_mouth::clause_cut(text)
+                }
+            }
+        }
+    }
+
+    fn stop_mouth(&mut self) {
+        self.mouth.cancel();
+        self.audio_logged = false;
+    }
+
+    fn note_audio(&mut self, t_ms: u64) {
+        if self.audio_logged {
+            return;
+        }
+        let Some(ms) = self.mouth.first_audio_ms() else {
+            return;
+        };
+        self.audio_logged = true;
+        let mouth = self.mouth.name().to_string();
+        self.push(Event::FirstAudio {
+            t_ms,
+            mouth,
+            first_audio_ms: ms,
+        });
     }
 
     /// Speak the remainder until the mouth is done, or 10 s, whichever is first.
@@ -277,6 +355,7 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
                 self.maybe_answer(t_ms, &partial, &turn, &mut out);
             }
         }
+        self.note_audio(t_ms);
         self.t_ms = t_ms.saturating_add(u64::from(FRAME_MS));
         Ok(FrameOut { t_ms, pcm: out })
     }
@@ -289,7 +368,7 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         if !self.silence_next {
             return;
         }
-        self.mouth.cancel();
+        self.stop_mouth();
         self.floor = Floor::Listen;
         self.prerender = None;
         self.guess_id = None;
@@ -352,12 +431,14 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         let guessed = self
             .cards
             .guess(partial)
-            .map(|card| (card.id.clone(), first_clause(&card.gist, card.atomic).0));
+            .map(|card| (card.id.clone(), card.gist.clone(), card.atomic));
+        let guessed = guessed.map(|(id, gist, atomic)| (id, self.cut_line(&gist, atomic).0));
         match guessed {
             Some((id, first)) => {
                 if self.guess_id.as_deref() == Some(id.as_str()) {
                     return;
                 }
+                self.audio_logged = false;
                 let chunk = self.mouth.speak_chunk(SpeakChunk {
                     text: &first,
                     index: 0,
@@ -377,7 +458,7 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
             }
             None => {
                 if self.guess_id.is_some() {
-                    self.mouth.cancel();
+                    self.stop_mouth();
                 }
                 self.guess_id = None;
                 self.prerender = None;
@@ -393,6 +474,14 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         listen: ListenCue,
         out: &mut [i16; FRAME_SAMPLES],
     ) -> bool {
+        if !quiet {
+            self.mouth.end_nod();
+        } else if !matches!(turn, TurnMsg::Yield { .. }) {
+            if let Some(chunk) = self.mouth.pull_nod() {
+                *out = chunk.pcm;
+                return true;
+            }
+        }
         let holding = matches!(turn, TurnMsg::Hold) && matches!(listen, ListenCue::ClauseFall);
         let Some(text) = self.nods.consider(t_ms, quiet, holding) else {
             return false;
@@ -422,6 +511,7 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         turn: &TurnMsg,
         out: &mut [i16; FRAME_SAMPLES],
     ) {
+        self.mouth.end_nod();
         let TurnMsg::Yield { question } = *turn else {
             return;
         };
@@ -439,17 +529,26 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
             Some(card) => (card.id.clone(), card.gist.clone(), card.atomic),
             None => (String::new(), MISS.to_string(), true),
         };
-        let (first, rest) = first_clause(&gist, atomic);
+        let (first, rest) = self.cut_line(&gist, atomic);
         let stored = self.prerender.take();
-        let pcm = if stored
+        let matched = stored
             .as_ref()
-            .is_some_and(|pre| pre.id == id && pre.first == first && !id.is_empty())
-        {
-            stored.unwrap().pcm
+            .is_some_and(|pre| pre.id == id && pre.first == first && !id.is_empty());
+        let pcm = if matched {
+            let pre = stored.unwrap().pcm;
+            let audible = pre.iter().any(|sample| *sample != 0);
+            if audible {
+                pre
+            } else if let Some(fresh) = self.mouth.pull_open() {
+                fresh.pcm
+            } else {
+                pre
+            }
         } else {
             if stored.is_some() {
-                self.mouth.cancel();
+                self.stop_mouth();
             }
+            self.audio_logged = false;
             self.mouth
                 .speak_chunk(SpeakChunk {
                     text: &first,
@@ -467,6 +566,7 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
             t_ms,
             text: first,
             gap_ms: gap,
+            mouth: self.mouth.name().to_string(),
         });
         self.answered = partial.to_string();
         self.guess_id = None;
@@ -617,5 +717,48 @@ mod tests {
             })
             .collect();
         assert_eq!(spoken, vec!["I don't know."]);
+    }
+
+    #[test]
+    fn a_clause_cut_keeps_the_verb_on_the_kettle_line() {
+        let mut pcm_frames = Vec::new();
+        let mut cues = Vec::new();
+        let mut phase = 0.0f32;
+        let words = ["where", "is", "the", "kettle"];
+        for (index, (hz, amp)) in strong_tail().iter().enumerate() {
+            let t = index as u64 * u64::from(FRAME_MS);
+            let shown = ((index / 2) + 1).min(words.len());
+            cues.push((t, words[..shown].join(" ")));
+            let mut frame = [0i16; FRAME_SAMPLES];
+            fill_tone(&mut frame, *hz, *amp, &mut phase);
+            pcm_frames.push(frame);
+        }
+        pcm_frames.push([0i16; FRAME_SAMPLES]);
+        let mut duplex = Duplex::new(
+            StubMouth::new(),
+            ScriptedPartials::new(cues),
+            PrefixIndex::fixture(),
+        );
+        duplex.set_cut(SpeechCut::Clause);
+        for frame in &pcm_frames {
+            duplex.tick(frame).unwrap();
+        }
+        let spoken: Vec<_> = duplex
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                Event::SpeakStart { text, mouth, .. } => Some((text.as_str(), mouth.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(spoken, vec![("The kettle is", "stub")]);
+        assert!(duplex.events().iter().any(|event| matches!(
+            event,
+            Event::FirstAudio {
+                mouth,
+                first_audio_ms: _,
+                ..
+            } if mouth == "stub"
+        )));
     }
 }
