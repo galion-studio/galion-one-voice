@@ -4,7 +4,7 @@ Standalone Cargo workspace for the HORBM expressive layer. It is not a member of
 
 Two mouths:
 
-- `nonverbal(kind, mood)` renders a breath, laugh, sigh, or mm-hm and hands it out as 80 ms chunks at 16 kHz (`1280` samples). The duplex backchannel calls this, then `Gesture::next_chunk` once per tick.
+- `nonverbal(kind, mood)` builds a short gesture score and plays it through `s1-chimera`'s `ChimeraMouth`. Each `Gesture::next_chunk` is one 80 ms frame, `[f32; 1280]` at 16 kHz, the same clock as speech.
 - `Fargan` runs the Xiph FARGAN vocoder, one thread, AVX2. One call of `chunk80` is eight 10 ms frames, 80 ms at 16 kHz.
 
 `resample_16_to_24` and `resample_24_to_16` use rubato. FARGAN stays at 16 kHz either way.
@@ -18,7 +18,11 @@ Goldfinch ([flockspeech/flockspeech](https://github.com/flockspeech/flockspeech)
 - phonemizer and espeak-ng: GPL-3.0. Restrictive. Their text path installs both.
 - Their published figures, not measured here: about 8.7× real time on one M1 thread, first audio about 0.25 s, 24 kHz, about 215–265 MB. 0.25 s is already past a 200 ms first-audio bar, and the engine is a sentence model, not an 80 ms chunk.
 
-This crate does not link Goldfinch. The nonverbal sounds are a small synthesizer (noise, sines, one-pole lowpass) with no weights. They are backchannel gestures, not a neural laugh.
+This crate does not link Goldfinch and does not copy its code. The tag names (`[breath]`, `[laugh]`, `[sigh]`, and a nasal mm-hm) and the idea that mood scales the gesture are taken from it. Each tick of the score sets lung pressure, glottal adduction, an F0 contour, aspiration, and the tract: lips, jaw, velum.
+
+`s1-chimera` (`BodyFrame`, `ChimeraMouth`) is a git dependency at `4fe2b9dc`, which pins CHIMERA `68b4bc7b` (MIT, Jameson Hodge). That crate is not edited. `BodyFrame` has no pitch field, and `ChimeraMouth::render_frame` only takes a `BodyFrame`, so the F0 contour stays on the score. The airway keeps CHIMERA's male default, 110 Hz. Pressure, adduction (open quotient), aspiration (breathiness), and the articulators are what reach the body.
+
+`Mood.energy` (0..1) and `Mood.valence` (-1..1) scale those scores. The old noise/sine generator is `--no-default-features --features fallback-osc`.
 
 ## What FARGAN needs as input
 
@@ -36,12 +40,16 @@ The bench synthesizes a stand-in frame (`stand_in_voiced_frame`): a made-up ceps
 
 ## Fetch, test, bench
 
-From the repo root, on the laptop (WSL Ubuntu). `gcc` and `curl` are required. Nothing listens on a port.
+Run this on the laptop (WSL Ubuntu, repo at `/mnt/g/galion/work/`). `gcc`, `curl`, and rustup are required. `rust-toolchain.toml` selects rustc 1.100.1 because CHIMERA is edition 2024. Nothing listens on a port. The bench writes `/tmp/m2-breath.wav`, `/tmp/m2-laugh.wav`, `/tmp/m2-sigh.wav`, and `/tmp/m2-mm-hm.wav` after the cold render, outside the timed loop.
 
 ```sh
+cd /mnt/g/galion/work
+git fetch origin cursor/m2-expressive-9dc2
+git checkout cursor/m2-expressive-9dc2
 chmod +x horbm-poc/m2-expressive/fetch.sh
 ./horbm-poc/m2-expressive/fetch.sh
 cargo test --manifest-path horbm-poc/m2-expressive/Cargo.toml
+cargo test --manifest-path horbm-poc/m2-expressive/Cargo.toml --no-default-features --features fallback-osc
 cargo run --release --manifest-path horbm-poc/m2-expressive/Cargo.toml --bin m2-bench
 ```
 
@@ -49,8 +57,6 @@ Exit codes:
 
 - `fetch.sh`: 0 means the SHA-256 matched and `horbm-poc/data/fargan/fargan_data.c` plus `fargan_data.h` are in place. Non-zero means the download or the checksum failed.
 - `cargo test`: 0 means the tests passed.
-- `m2-bench`: 0 means it ran and every compared figure is inside the bar (RTF < 1, p95 of the call < 80 ms, first audio < 200 ms). 2 means it ran and at least one of those missed. Any other non-zero means it did not finish.
+- `m2-bench`: 0 means it ran and every compared figure is inside the bar (RTF < 1, p95 of an 80 ms chunk < 80 ms, first audio < 200 ms). First audio is `nonverbal` plus the first `next_chunk`. RTF is the p50 chunk time divided by 80 ms. Exit 2 means it ran and at least one of those missed. Any other non-zero means it did not finish.
 
-VM numbers are hints. The gate is this machine: Windows + WSL Ubuntu, i7-13620H, repo at `/mnt/g/galion/work/`.
-
-Response gap and barge-in are not measured here. They belong to the duplex tick.
+The gate is this machine: Windows + WSL Ubuntu, i7-13620H. Response gap and barge-in belong to the duplex tick. The bench prints `gap_p50_ms: not measured` and `barge_in_ms: not measured`.

@@ -1,7 +1,8 @@
 //! Expressive layer for the HORBM duplex loop.
 //!
-//! `nonverbal` is the backchannel mouth: breath, laugh, sigh, mm-hm, as
-//! 80 ms chunks at 16 kHz. `Fargan` is a one-thread Xiph FARGAN vocoder.
+//! `nonverbal` is the backchannel mouth: breath, laugh, sigh, and mm-hm, as
+//! 80 ms chunks at 16 kHz from one CHIMERA airway. `Fargan` is a one-thread
+//! Xiph FARGAN vocoder.
 //! Resampling between 16 kHz and 24 kHz goes through rubato.
 //!
 //! # FARGAN and a finished waveform
@@ -18,6 +19,11 @@
 
 pub mod fargan;
 pub mod features;
+mod score;
+#[cfg(feature = "fallback-osc")]
+mod osc;
+#[cfg(all(feature = "chimera", not(feature = "fallback-osc")))]
+mod airway;
 pub mod nonverbal;
 pub mod resample;
 
@@ -26,5 +32,6 @@ pub use features::{
     pitch_feature_from_period, stand_in_voiced_frame, voicing_feature, FEATURE_LAYOUT,
     FRAMES_PER_CHUNK, FRAME_SAMPLES, NB_FEATURES, SAMPLE_RATE_HZ,
 };
-pub use nonverbal::{nonverbal, Gesture, Kind, Mood, CHUNK_SAMPLES};
+pub use nonverbal::{nonverbal, Gesture};
+pub use score::{gesture_score, AirPhase, Kind, Mood, ScoreFrame, CHUNK_SAMPLES};
 pub use resample::{resample_16_to_24, resample_24_to_16, ResampleError};

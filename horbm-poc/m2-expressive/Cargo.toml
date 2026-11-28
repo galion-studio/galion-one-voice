@@ -6,10 +6,23 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 license = "MIT AND BSD-3-Clause"
-description = "HORBM expressive layer: nonverbal chunks and a FARGAN vocoder stage"
+description = "HORBM expressive layer: CHIMERA gestures and a FARGAN vocoder stage"
+
+[features]
+default = ["chimera"]
+chimera = ["dep:s1-chimera"]
+# Old noise/sine gestures. Use with --no-default-features.
+fallback-osc = []
 
 [dependencies]
 rubato = "0.16"
+# s1-chimera is not edited. BodyFrame and ChimeraMouth come from that branch.
+s1-chimera = { git = "https://github.com/galion-studio/galion-one-voice", rev = "4fe2b9dc46ddc175f56521d4c1b0c6a084c13612", optional = true }
 
 [build-dependencies]
 cc = "1.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

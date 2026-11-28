@@ -1,6 +1,6 @@
-//! VM hint bench. The owner's laptop is the gate. Exit 0 when every compared
-//! figure is inside the HORBM bar. Exit 2 when the bench ran and a compared
-//! figure missed. Missing weights fail the build, before this binary starts.
+//! Laptop bench. One thread. Exit 0 when every compared figure is inside the
+//! HORBM bar. Exit 2 when the bench ran and a compared figure missed.
+//! WAVs go to /tmp and are not part of the timed section.
 
 use std::time::Instant;
 
@@ -42,42 +42,40 @@ fn cpu_model() -> String {
 
 fn main() {
     println!("machine: {}", cpu_model());
+    println!("affinity_cpu0: {}", pin_cpu0());
     println!("threads: 1 (this process does not spawn workers)");
     println!("sample_rate_hz: {SAMPLE_RATE_HZ}");
     println!("chunk_samples: {CHUNK_SAMPLES}");
+    println!("f0_sent_to_chimera: no");
+    println!("f0_note: the score carries an F0 contour; BodyFrame has no pitch, so ChimeraMouth keeps the male default 110 Hz");
 
     let mut missed = false;
+    let mood = Mood::new(0.5);
 
     for kind in [Kind::Breath, Kind::Laugh, Kind::Sigh, Kind::MmHm] {
-        let mood = Mood::new(0.5);
+        let (first_audio_ms, _cold_chunks, audio) = render_timed(kind, mood);
+        let wav = format!("/tmp/m2-{}.wav", kind_name(kind));
+        write_wav(&wav, &audio).unwrap_or_else(|err| eprintln!("wav {wav}: {err}"));
+        println!("wav: {wav}");
+
         for _ in 0..WARMUP {
-            let _ = nonverbal(kind, mood);
+            let _ = render_timed(kind, mood);
         }
-        let mut render_ms = Vec::with_capacity(NONVERBAL_N);
-        let mut audio_samples = 0usize;
-        let mut first_ms = None;
-        for i in 0..NONVERBAL_N {
-            let t0 = Instant::now();
-            let g = nonverbal(kind, mood);
-            let ms = t0.elapsed().as_secs_f64() * 1_000.0;
-            if i == 0 {
-                first_ms = Some(ms);
-                audio_samples = g.duration_samples();
-            }
-            render_ms.push(ms);
+        let mut chunk_ms = Vec::new();
+        for _ in 0..NONVERBAL_N {
+            let (_first, chunks, _audio) = render_timed(kind, mood);
+            chunk_ms.extend(chunks);
         }
-        let s = stat(render_ms);
-        let audio_ms = audio_samples as f64 * 1_000.0 / f64::from(SAMPLE_RATE_HZ);
-        let rtf = (s.p50_ms / 1_000.0) / (audio_ms / 1_000.0);
-        let first = first_ms.unwrap_or(s.p50_ms);
+        let s = stat(chunk_ms);
+        let rtf = s.p50_ms / 80.0;
         let rtf_ok = rtf < 1.0;
         let p95_ok = s.p95_ms < 80.0;
-        let first_ok = first < 200.0;
+        let first_ok = first_audio_ms < 200.0;
         if !rtf_ok || !p95_ok || !first_ok {
             missed = true;
         }
         println!(
-            "nonverbal {kind:?} audio_ms={audio_ms:.1} render_p50_ms={:.4} render_p95_ms={:.4} rtf_p50={rtf:.6} first_audio_ms={first:.4} rtf_lt_1={rtf_ok} p95_lt_80ms={p95_ok} first_lt_200ms={first_ok}",
+            "nonverbal {kind:?} chunk_p50_ms={:.4} chunk_p95_ms={:.4} rtf_p50={rtf:.6} first_audio_ms={first_audio_ms:.4} rtf_lt_1={rtf_ok} p95_lt_80ms={p95_ok} first_lt_200ms={first_ok}",
             s.p50_ms, s.p95_ms
         );
     }
@@ -147,4 +145,80 @@ fn main() {
     if missed {
         std::process::exit(2);
     }
+}
+
+/// `nonverbal` plus every `next_chunk`. The first returned time is from the
+/// start of `nonverbal` through the first chunk. Later times are one 80 ms
+/// `render_frame` each.
+fn render_timed(kind: Kind, mood: Mood) -> (f64, Vec<f64>, Vec<f32>) {
+    let started = Instant::now();
+    let mut gesture = nonverbal(kind, mood);
+    let mut first_audio_ms = None;
+    let mut chunk_ms = Vec::new();
+    let mut audio = Vec::new();
+    loop {
+        let tick = Instant::now();
+        let Some(chunk) = gesture.next_chunk() else {
+            break;
+        };
+        chunk_ms.push(tick.elapsed().as_secs_f64() * 1_000.0);
+        if first_audio_ms.is_none() {
+            first_audio_ms = Some(started.elapsed().as_secs_f64() * 1_000.0);
+        }
+        audio.extend_from_slice(&chunk);
+    }
+    (first_audio_ms.unwrap_or(0.0), chunk_ms, audio)
+}
+
+fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Breath => "breath",
+        Kind::Laugh => "laugh",
+        Kind::Sigh => "sigh",
+        Kind::MmHm => "mm-hm",
+    }
+}
+
+fn pin_cpu0() -> &'static str {
+    let mask: u64 = 1;
+    let rc: i64;
+    unsafe {
+        std::arch::asm!(
+            "syscall",
+            in("rax") 203i64,
+            in("rdi") 0i64,
+            in("rsi") 8i64,
+            in("rdx") &mask,
+            lateout("rax") rc,
+            out("rcx") _,
+            out("r11") _,
+            options(nostack),
+        );
+    }
+    if rc == 0 { "ok" } else { "failed" }
+}
+
+fn write_wav(path: &str, samples: &[f32]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path)?;
+    let data_bytes = (samples.len() * 2) as u32;
+    let mut header = Vec::with_capacity(44);
+    header.extend_from_slice(b"RIFF");
+    header.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    header.extend_from_slice(b"WAVEfmt ");
+    header.extend_from_slice(&16u32.to_le_bytes());
+    header.extend_from_slice(&1u16.to_le_bytes());
+    header.extend_from_slice(&1u16.to_le_bytes());
+    header.extend_from_slice(&SAMPLE_RATE_HZ.to_le_bytes());
+    header.extend_from_slice(&(SAMPLE_RATE_HZ * 2).to_le_bytes());
+    header.extend_from_slice(&2u16.to_le_bytes());
+    header.extend_from_slice(&16u16.to_le_bytes());
+    header.extend_from_slice(b"data");
+    header.extend_from_slice(&data_bytes.to_le_bytes());
+    file.write_all(&header)?;
+    for sample in samples {
+        let pcm = (sample.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        file.write_all(&pcm.to_le_bytes())?;
+    }
+    Ok(())
 }

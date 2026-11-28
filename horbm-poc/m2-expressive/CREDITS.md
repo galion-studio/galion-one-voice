@@ -1,6 +1,19 @@
 # Credits
 
-Original code in this crate (the nonverbal synthesizer, the Rust wrappers, the bench) is MIT, same as G.A.L.I.O.N. There is no weights file for that synthesizer.
+Original code in this crate (gesture scores, the Rust wrappers, the bench, and the fallback oscillator) is MIT, same as G.A.L.I.O.N. The gesture scores have no weights.
+
+## Flock Speech ideas
+
+Goldfinch ([flockspeech/flockspeech](https://github.com/flockspeech/flockspeech)) suggested the tag set and mood-scaled nonverbal sounds: `[breath]`, `[laugh]`, `[sigh]`, and a nasal backchannel. This crate copies that idea only. No Flock Speech source, ONNX file, or phonemizer is included.
+
+- Their code and Goldfinch voice weights: Apache-2.0. Permissive.
+- Vocos weights: MIT. Permissive.
+- phonemizer and espeak-ng: GPL-3.0. Restrictive. Not used.
+
+## CHIMERA and s1-chimera
+
+- CHIMERA: [jamesondh/chimera-vocal-synth](https://github.com/jamesondh/chimera-vocal-synth), commit `68b4bc7b68c33a458ec784f3f58a76672f1c7a19`. MIT, Jameson Hodge. Permissive. No separate weights file; the airway is code.
+- `s1-chimera`: git dependency on this repo at `4fe2b9dc46ddc175f56521d4c1b0c6a084c13612` (`cursor/s1-chimera-horbm-71d4`). MIT. Not edited. `BodyFrame` and `ChimeraMouth` are used as published.
 
 ## Xiph Opus FARGAN
 
@@ -17,16 +30,6 @@ Original code in this crate (the nonverbal synthesizer, the Rust wrappers, the b
 - Crate: `rubato` 0.16
 - Code license: MIT OR Apache-2.0. Permissive.
 - Weights: none.
-
-## Goldfinch, not linked
-
-- Project: [flockspeech/flockspeech](https://github.com/flockspeech/flockspeech), voice Goldfinch
-- Code license: Apache-2.0. Permissive.
-- Voice weights: Apache-2.0 (`NOTICE`: the ONNX files under `src/flockspeech/models/goldfinch/`). Permissive.
-- Vocos vocoder weights: MIT, Charactr Inc. Permissive.
-- Phonemizer and espeak-ng, which the text path installs: GPL-3.0. Restrictive. Not included in their package, and not linked here.
-- Training audio: DisfluencySpeech, Apache-2.0. Switchboard transcripts are LDC. We do not ship that audio.
-- Not used at runtime. See the README for why.
 
 ## cc
 
