@@ -5,11 +5,11 @@
 use std::time::Instant;
 
 use crate::duplex::{gap_ms, Duplex, Event};
-use crate::mouth::StubMouth;
+use crate::mouth::Mouth;
 use crate::partials::ScriptedPartials;
 use crate::prefix::PrefixIndex;
 use crate::prosody::fill_tone;
-use crate::{FRAME_MS, FRAME_SAMPLES, MISS, SAMPLE_RATE};
+use crate::{open_mouth, MouthKind, FRAME_MS, FRAME_SAMPLES, MISS, SAMPLE_RATE};
 
 #[derive(Clone, Debug)]
 pub struct Report {
@@ -21,6 +21,11 @@ pub struct Report {
     pub audio_ms: u64,
     pub tick_ms: f64,
     pub rtf: f64,
+    /// p50 / p95 / max of ticks that called the mouth. Milliseconds.
+    pub mouth_p50_ms: f64,
+    pub mouth_p95_ms: f64,
+    pub mouth_max_ms: f64,
+    pub mouth_ticks: usize,
     pub response_n: usize,
     pub response_gap_p50_ms: u64,
     pub response_gap_p95_ms: u64,
@@ -36,7 +41,7 @@ pub struct Report {
 impl Report {
     pub fn text(&self) -> String {
         format!(
-            "cpu_model={}\nlogical_cpus={}\nloop_threads={}\nomp_cap={}\naudio_ms={}\ntick_ms={:.3}\nrtf={:.4}\nresponse_n={}\nresponse_gap_p50_ms={}\nresponse_gap_p95_ms={}\nfirst_mouth_p50_ms={}\nfirst_mouth_p95_ms={}\ncontent_gaps_ms={:?}\nbarge_stop_ms={:?}\nbackchannel_after_voiced_ms={:?}\nflat_hold_gap_ms={}\npass={}\n",
+            "cpu_model={}\nlogical_cpus={}\nloop_threads={}\nomp_cap={}\naudio_ms={}\ntick_ms={:.3}\nrtf={:.4}\nmouth_ticks={}\nmouth_p50_ms={:.3}\nmouth_p95_ms={:.3}\nmouth_max_ms={:.3}\nresponse_n={}\nresponse_gap_p50_ms={}\nresponse_gap_p95_ms={}\nfirst_mouth_p50_ms={}\nfirst_mouth_p95_ms={}\ncontent_gaps_ms={:?}\nbarge_stop_ms={:?}\nbackchannel_after_voiced_ms={:?}\nflat_hold_gap_ms={}\npass={}\n",
             self.cpu_model,
             self.logical_cpus,
             self.loop_threads,
@@ -44,6 +49,10 @@ impl Report {
             self.audio_ms,
             self.tick_ms,
             self.rtf,
+            self.mouth_ticks,
+            self.mouth_p50_ms,
+            self.mouth_p95_ms,
+            self.mouth_max_ms,
             self.response_n,
             self.response_gap_p50_ms,
             self.response_gap_p95_ms,
@@ -82,7 +91,21 @@ pub fn percentile(sorted: &[u64], p: f64) -> u64 {
 }
 
 pub fn measure() -> Report {
+    measure_with(MouthKind::Chimera).unwrap_or_else(|err| panic!("chimera mouth: {err}"))
+}
+
+pub fn measure_with(kind: MouthKind) -> Result<Report, String> {
+    if kind == MouthKind::Piper {
+        return Err(
+            "mouth piper is not linked. horbm-poc/m1-mouth implements Mouth; this workspace does not invent Piper audio."
+                .into(),
+        );
+    }
     crate::cap_blas_threads();
+    Ok(measure_kind(kind))
+}
+
+fn measure_kind(kind: MouthKind) -> Report {
     let trials = [
         Trial {
             words: &["where", "is", "the", "kettle"],
@@ -149,13 +172,14 @@ pub fn measure() -> Report {
     let mut content_gaps = Vec::new();
     let mut first_mouth = Vec::new();
     let mut nods = Vec::new();
+    let mut mouth_us = Vec::new();
     let mut audio_samples = 0usize;
     let mut tick = std::time::Duration::ZERO;
 
     for trial in trials {
         let (frames, cues) = script(&trial.words, trial.shape, silence_frames(trial.shape));
         audio_samples += frames.len() * FRAME_SAMPLES;
-        let (duplex, outs, elapsed) = run(&frames, cues);
+        let (duplex, outs, elapsed) = run(kind, &frames, cues, &mut mouth_us);
         tick += elapsed;
         let speak = duplex.events().iter().find_map(|event| match event {
             Event::SpeakStart { text, gap_ms, t_ms } => Some((text.as_str(), *gap_ms, *t_ms)),
@@ -222,7 +246,7 @@ pub fn measure() -> Report {
     };
     let (frames, cues) = script(flat.words, Shape::Flat, 9);
     audio_samples += frames.len() * FRAME_SAMPLES;
-    let (duplex, _, elapsed) = run(&frames, cues);
+    let (duplex, _, elapsed) = run(kind, &frames, cues, &mut mouth_us);
     tick += elapsed;
     let flat_gap = duplex
         .events()
@@ -234,15 +258,15 @@ pub fn measure() -> Report {
         .expect("flat contour still yields at the hold pause");
     assert_eq!(flat_gap, 720, "flat hold is eot.toml hold_pause_ms");
 
-    let (barge_stops, barge_audio, barge_tick) = barge_case();
+    let (barge_stops, barge_audio, barge_tick) = barge_case(kind, &mut mouth_us);
     audio_samples += barge_audio;
     tick += barge_tick;
 
-    let (yeah_audio, yeah_tick) = yeah_does_not_barge();
+    let (yeah_audio, yeah_tick) = yeah_does_not_barge(kind, &mut mouth_us);
     audio_samples += yeah_audio;
     tick += yeah_tick;
 
-    let (nod_audio, nod_tick, resume_nods) = nod_then_resume();
+    let (nod_audio, nod_tick, resume_nods) = nod_then_resume(kind, &mut mouth_us);
     audio_samples += nod_audio;
     tick += nod_tick;
     nods.extend(resume_nods);
@@ -256,7 +280,7 @@ pub fn measure() -> Report {
         stress.push(frame);
     }
     audio_samples += stress.len() * FRAME_SAMPLES;
-    let (_, _, elapsed) = run(&stress, Vec::new());
+    let (_, _, elapsed) = run(kind, &stress, Vec::new(), &mut mouth_us);
     tick += elapsed;
 
     content_gaps.sort_unstable();
@@ -269,10 +293,29 @@ pub fn measure() -> Report {
     let audio_ms = (audio_samples as u64) * 1000 / u64::from(SAMPLE_RATE);
     let tick_ms = tick.as_secs_f64() * 1000.0;
     let rtf = tick.as_secs_f64() / (audio_ms as f64 / 1000.0);
+    mouth_us.sort_unstable();
+    let mouth_p50_ms = if mouth_us.is_empty() {
+        0.0
+    } else {
+        percentile(&mouth_us, 0.50) as f64 / 1000.0
+    };
+    let mouth_p95_ms = if mouth_us.is_empty() {
+        0.0
+    } else {
+        percentile(&mouth_us, 0.95) as f64 / 1000.0
+    };
+    let mouth_max_ms = mouth_us.last().copied().unwrap_or(0) as f64 / 1000.0;
     let barge_ok = !barge_stops.is_empty() && barge_stops.iter().all(|ms| *ms <= 160);
     let nod_ok = !nods.is_empty() && nods.iter().all(|ms| *ms == 80);
-    let pass =
-        rtf < 1.0 && response_gap_p50_ms < 300 && first_mouth_p50_ms < 300 && barge_ok && nod_ok;
+    let first_ok = !first_sorted.is_empty() && first_sorted.iter().all(|ms| *ms < 200);
+    let mouth_ok = !mouth_us.is_empty() && mouth_p95_ms < 80.0;
+    let pass = rtf < 1.0
+        && response_gap_p50_ms < 300
+        && first_mouth_p50_ms < 200
+        && first_ok
+        && mouth_ok
+        && barge_ok
+        && nod_ok;
 
     Report {
         cpu_model: cpu_model(),
@@ -284,6 +327,10 @@ pub fn measure() -> Report {
         audio_ms,
         tick_ms,
         rtf,
+        mouth_p50_ms,
+        mouth_p95_ms,
+        mouth_max_ms,
+        mouth_ticks: mouth_us.len(),
         response_n: content_gaps.len(),
         response_gap_p50_ms,
         response_gap_p95_ms,
@@ -372,22 +419,26 @@ fn script(
 }
 
 fn run(
+    kind: MouthKind,
     frames: &[[i16; FRAME_SAMPLES]],
     cues: Vec<(u64, String)>,
+    mouth_us: &mut Vec<u64>,
 ) -> (
-    Duplex<StubMouth, ScriptedPartials>,
+    Duplex<Box<dyn Mouth>, ScriptedPartials>,
     Vec<crate::duplex::FrameOut>,
     std::time::Duration,
 ) {
-    let mut duplex = Duplex::new(
-        StubMouth::new(),
-        ScriptedPartials::new(cues),
-        PrefixIndex::fixture(),
-    );
+    let mouth = open_mouth(kind, None).expect("mouth");
+    let mut duplex = Duplex::new(mouth, ScriptedPartials::new(cues), PrefixIndex::fixture());
     let started = Instant::now();
     let mut outs = Vec::with_capacity(frames.len());
     for frame in frames {
+        let before = duplex.mouth().renders();
+        let tick_at = Instant::now();
         outs.push(duplex.tick(frame).expect("frame length"));
+        if duplex.mouth().renders() != before {
+            mouth_us.push(tick_at.elapsed().as_micros() as u64);
+        }
     }
     (duplex, outs, started.elapsed())
 }
@@ -410,7 +461,7 @@ fn first_audible_gap(frames: &[[i16; FRAME_SAMPLES]], outs: &[crate::duplex::Fra
     }
 }
 
-fn barge_case() -> (Vec<u64>, usize, std::time::Duration) {
+fn barge_case(kind: MouthKind, mouth_us: &mut Vec<u64>) -> (Vec<u64>, usize, std::time::Duration) {
     let (mut frames, mut cues) = script(&["where", "is", "the", "kettle"], Shape::Strong, 1);
     let start = frames.len();
     let mut phase = 1.0f32;
@@ -422,7 +473,7 @@ fn barge_case() -> (Vec<u64>, usize, std::time::Duration) {
         frames.push(frame);
     }
     let samples = frames.len() * FRAME_SAMPLES;
-    let (duplex, outs, elapsed) = run(&frames, cues);
+    let (duplex, outs, elapsed) = run(kind, &frames, cues, mouth_us);
     let stops: Vec<u64> = duplex
         .events()
         .iter()
@@ -439,7 +490,7 @@ fn barge_case() -> (Vec<u64>, usize, std::time::Duration) {
     (stops, samples, elapsed)
 }
 
-fn yeah_does_not_barge() -> (usize, std::time::Duration) {
+fn yeah_does_not_barge(kind: MouthKind, mouth_us: &mut Vec<u64>) -> (usize, std::time::Duration) {
     let (mut frames, mut cues) = script(&["where", "is", "the", "kettle"], Shape::Strong, 1);
     let start = frames.len();
     let mut phase = 0.4f32;
@@ -451,7 +502,7 @@ fn yeah_does_not_barge() -> (usize, std::time::Duration) {
         frames.push(frame);
     }
     let samples = frames.len() * FRAME_SAMPLES;
-    let (duplex, outs, elapsed) = run(&frames, cues);
+    let (duplex, outs, elapsed) = run(kind, &frames, cues, mouth_us);
     assert!(
         !duplex
             .events()
@@ -468,7 +519,10 @@ fn yeah_does_not_barge() -> (usize, std::time::Duration) {
     (samples, elapsed)
 }
 
-fn nod_then_resume() -> (usize, std::time::Duration, Vec<u64>) {
+fn nod_then_resume(
+    kind: MouthKind,
+    mouth_us: &mut Vec<u64>,
+) -> (usize, std::time::Duration, Vec<u64>) {
     let tones = contour(Shape::Mild);
     let mut frames = Vec::new();
     let mut cues = Vec::new();
@@ -497,7 +551,7 @@ fn nod_then_resume() -> (usize, std::time::Duration, Vec<u64>) {
     frames.push([0i16; FRAME_SAMPLES]);
     frames.push([0i16; FRAME_SAMPLES]);
     let samples = frames.len() * FRAME_SAMPLES;
-    let (duplex, _, elapsed) = run(&frames, cues);
+    let (duplex, _, elapsed) = run(kind, &frames, cues, mouth_us);
     let nods: Vec<u64> = duplex
         .events()
         .iter()

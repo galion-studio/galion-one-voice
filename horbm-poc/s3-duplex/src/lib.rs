@@ -1,13 +1,15 @@
 //! Duplex-feel loop for the HORBM proof of concept.
 //!
 //! One tick is one 80 ms frame at 16 kHz. The ear and the mouth share that
-//! clock. The mouth is a stub until S1 (CHIMERA) and S2 (articulation)
-//! implement [`Mouth`]. The brain is an in-memory English prefix hook plus
+//! clock. The mouth is CHIMERA: `s2-speak` turns text into gestures, `s1-chimera`
+//! hums the backchannel. [`Mouth`] is the plug for `m1-mouth` (Piper) and
+//! `m2-expressive` (the nod). The brain is an in-memory English prefix hook plus
 //! the covering-card check. A miss is exactly [`MISS`].
 //!
 //! No GPU, no socket, no Ollama. Numbers in [`measure`] are from this process.
 
 mod backchannel;
+mod chimera_mouth;
 mod duplex;
 mod eot;
 mod measure;
@@ -15,15 +17,18 @@ mod mouth;
 mod partials;
 mod prefix;
 mod prosody;
+mod select;
 mod vosk;
 mod wav;
 
+pub use chimera_mouth::ChimeraSpeak;
 pub use duplex::{gap_ms, Duplex, Event, FrameOut};
-pub use measure::{measure, Report};
+pub use measure::{measure, measure_with, Report};
 pub use mouth::{ChunkKind, Mouth, MouthChunk, SpeakChunk, StubMouth};
 pub use partials::{Partials, ScriptedPartials};
 pub use prefix::{first_clause, fixture_cards, Card, PrefixIndex, MISS, MISS_ID, RANK_MARGIN};
 pub use prosody::Ear;
+pub use select::{open_mouth, parse_mouth, MouthKind};
 pub use vosk::VoskPartials;
 pub use wav::{read_wav, write_wav, WavError};
 

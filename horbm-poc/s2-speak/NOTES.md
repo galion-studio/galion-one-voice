@@ -128,6 +128,8 @@ CHIMERA's own note, different sentences and Whisper rather than Vosk, says Whisp
 
 This voice is robotic. It is a physical model, and CHIMERA's README says that robotic, Vocaloid-like sound is part of the instrument. Nobody listened with ears in this run. The recognizer is the evidence: one short question comes through cleanly, and a simple sentence about a cat does not.
 
+The duplex mouth pulls this crate one chunk at a time. `Speaker::duplex` builds the male airway at 16 kHz. `start_at` plans the clause it is given and does not render. `next_chunk` returns one 80 ms buffer (1280 samples). The second pull plans the remainder. `cancel_speech` clears the score. `say` is unchanged: 48 kHz, 50 ms lead, the whole utterance in one call. `DUPLEX_LEAD_S` is 0 so the first duplex chunk contains the start of the word.
+
 ## Laptop commands (Ubuntu WSL)
 
 The gate is this directory, not GitHub Actions. No workflow is added.

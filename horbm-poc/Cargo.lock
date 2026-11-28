@@ -48,6 +48,10 @@ dependencies = [
 [[package]]
 name = "horbm-duplex-poc"
 version = "0.1.0"
+dependencies = [
+ "s1-chimera",
+ "s2-speak",
+]
 
 [[package]]
 name = "itoa"

@@ -36,6 +36,8 @@ const _: () = assert!(FRAME_SAMPLES == SAMPLE_RATE as usize * FRAME_MS as usize 
 /// One CHIMERA human voice, fed one [`BodyFrame`] at a time.
 pub struct ChimeraMouth {
     voice: chimera::voice::human_voice::HumanVoice,
+    /// `output_gain` at construction. Volume multiplies this. It is not compounded.
+    base_gain: f64,
 }
 
 impl ChimeraMouth {
@@ -47,7 +49,8 @@ impl ChimeraMouth {
     pub fn new() -> Self {
         chimera::phonetics::planner::init();
         let voice = chimera::voice::human_voice::HumanVoice::with_defaults(f64::from(SAMPLE_RATE));
-        Self { voice }
+        let base_gain = voice.output_gain;
+        Self { voice, base_gain }
     }
 
     /// Internal-rate multiplier. At 16 kHz this is 4, so the airway runs at 64 kHz.
@@ -63,6 +66,7 @@ impl ChimeraMouth {
     #[must_use]
     pub fn render_frame(&mut self, frame: &BodyFrame) -> [f32; FRAME_SAMPLES] {
         let mapped = map_frame(frame);
+        self.voice.output_gain = self.base_gain * mapped.gain;
         self.voice
             .set_articulation(&mapped.artic, Some(mapped.tip_free));
         self.voice.set_source(&mapped.source);
@@ -111,6 +115,30 @@ mod tests {
         assert!(
             energy > 0.0,
             "six frames of /ɑ/ produced silence; energy {energy}"
+        );
+    }
+
+    #[test]
+    fn a_higher_volume_is_a_louder_chunk_and_f0_is_accepted() {
+        let mut quiet_mouth = ChimeraMouth::new();
+        let mut loud_mouth = ChimeraMouth::new();
+        let mut frame = scenes::held_vowel(Vowel::OpenA);
+        frame.f0_hz = 140.0;
+        let mut quiet = [0.0f32; FRAME_SAMPLES];
+        let mut loud = [0.0f32; FRAME_SAMPLES];
+        for _ in 0..6 {
+            frame.volume = 0.2;
+            quiet = quiet_mouth.render_frame(&frame);
+            frame.volume = 1.0;
+            loud = loud_mouth.render_frame(&frame);
+        }
+        let quiet_e: f64 = quiet.iter().map(|s| f64::from(*s) * f64::from(*s)).sum();
+        let loud_e: f64 = loud.iter().map(|s| f64::from(*s) * f64::from(*s)).sum();
+        assert!(quiet.iter().all(|s| s.is_finite()));
+        assert!(loud.iter().all(|s| s.is_finite()));
+        assert!(
+            loud_e > quiet_e * 4.0,
+            "volume 1 energy {loud_e} should be well above volume 0.2 energy {quiet_e}"
         );
     }
 }

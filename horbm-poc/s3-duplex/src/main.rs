@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use horbm_duplex_poc::{
-    cap_blas_threads, read_wav, Duplex, Event, FrameOut, Partials, PrefixIndex, ScriptedPartials,
-    StubMouth, VoskPartials, FRAME_SAMPLES,
+    cap_blas_threads, open_mouth, parse_mouth, read_wav, write_wav, Duplex, Event, FrameOut, Mouth,
+    MouthKind, Partials, PrefixIndex, ScriptedPartials, VoskPartials, FRAME_SAMPLES,
 };
+use s2_speak::decode_dict;
 
 fn main() {
     let code = match run() {
@@ -30,6 +31,10 @@ fn run() -> Result<(), String> {
     let mut log_path: Option<PathBuf> = None;
     let mut model: Option<PathBuf> = None;
     let mut lib: Option<PathBuf> = None;
+    let mut out_path: Option<PathBuf> = None;
+    let mut dict_path: Option<PathBuf> = None;
+    let mut mouth_name: Option<String> = None;
+    let mut stub_mouth = false;
     let mut mic = false;
     let mut measure = false;
     while let Some(arg) = args.next() {
@@ -37,6 +42,10 @@ fn run() -> Result<(), String> {
             "--wav" => wav = Some(need(&mut args, "--wav")?),
             "--partials" => partials = Some(need(&mut args, "--partials")?),
             "--log" => log_path = Some(need(&mut args, "--log")?),
+            "--out" => out_path = Some(need(&mut args, "--out")?),
+            "--dict" => dict_path = Some(need(&mut args, "--dict")?),
+            "--mouth" => mouth_name = Some(need_string(&mut args, "--mouth")?),
+            "--stub-mouth" => stub_mouth = true,
             "--vosk-model" => model = Some(need(&mut args, "--vosk-model")?),
             "--vosk-lib" => lib = Some(need(&mut args, "--vosk-lib")?),
             "--mic" => mic = true,
@@ -48,8 +57,9 @@ fn run() -> Result<(), String> {
             other => return Err(format!("unknown argument {other}")),
         }
     }
+    let kind = mouth_kind(mouth_name.as_deref(), stub_mouth)?;
     if measure {
-        let report = horbm_duplex_poc::measure();
+        let report = horbm_duplex_poc::measure_with(kind)?;
         print!("{}", report.text());
         if !report.pass {
             return Err("measure gate failed".into());
@@ -64,6 +74,10 @@ fn run() -> Result<(), String> {
         return Err("pass --wav, --mic, or --measure".into());
     }
     cap_blas_threads();
+    let dict = match &dict_path {
+        Some(path) => Some(load_dict(path)?),
+        None => None,
+    };
     let mut log: Box<dyn Write> = match &log_path {
         Some(path) => {
             Box::new(File::create(path).map_err(|err| format!("{}: {err}", path.display()))?)
@@ -77,6 +91,9 @@ fn run() -> Result<(), String> {
             partials.as_deref(),
             model.as_deref(),
             lib.as_deref(),
+            kind,
+            dict.as_deref(),
+            out_path.as_deref(),
             &mut log,
         )
     } else {
@@ -84,9 +101,32 @@ fn run() -> Result<(), String> {
             partials.as_deref(),
             model.as_deref(),
             lib.as_deref(),
+            kind,
+            dict.as_deref(),
+            out_path.as_deref(),
             &mut log,
         )
     }
+}
+
+fn mouth_kind(name: Option<&str>, stub: bool) -> Result<MouthKind, String> {
+    let kind = match name {
+        Some(name) => parse_mouth(name)?,
+        None => MouthKind::Chimera,
+    };
+    if stub && name.is_some() && kind != MouthKind::Stub {
+        return Err("--stub-mouth and --mouth disagree".into());
+    }
+    if stub {
+        Ok(MouthKind::Stub)
+    } else {
+        Ok(kind)
+    }
+}
+
+fn load_dict(path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
+    decode_dict(&bytes)
 }
 
 fn drive(
@@ -94,20 +134,24 @@ fn drive(
     partials: Option<&Path>,
     model: Option<&Path>,
     lib: Option<&Path>,
+    kind: MouthKind,
+    dict: Option<&str>,
+    out_path: Option<&Path>,
     log: &mut dyn Write,
 ) -> Result<(), String> {
+    let mouth = open_mouth(kind, dict)?;
     if let Some(path) = partials {
         let cues = load_partials(path)?;
-        let mut duplex = Duplex::new(
-            StubMouth::new(),
-            ScriptedPartials::new(cues),
-            PrefixIndex::fixture(),
-        );
-        pump(&mut duplex, pcm, log)
+        let mut duplex = Duplex::new(mouth, ScriptedPartials::new(cues), PrefixIndex::fixture());
+        duplex.set_finish(true);
+        let spoken = pump(&mut duplex, pcm, log)?;
+        write_out(out_path, &spoken)
     } else if let Some(model) = model {
         let ear = VoskPartials::open(model, lib)?;
-        let mut duplex = Duplex::new(StubMouth::new(), ear, PrefixIndex::fixture());
-        pump(&mut duplex, pcm, log)
+        let mut duplex = Duplex::new(mouth, ear, PrefixIndex::fixture());
+        duplex.set_finish(true);
+        let spoken = pump(&mut duplex, pcm, log)?;
+        write_out(out_path, &spoken)
     } else {
         Err("pass --partials or --vosk-model. No transcript was invented.".into())
     }
@@ -117,6 +161,9 @@ fn drive_mic(
     partials: Option<&Path>,
     model: Option<&Path>,
     lib: Option<&Path>,
+    kind: MouthKind,
+    dict: Option<&str>,
+    out_path: Option<&Path>,
     log: &mut dyn Write,
 ) -> Result<(), String> {
     let mut child = Command::new("arecord")
@@ -132,18 +179,19 @@ fn drive_mic(
         .stdout
         .take()
         .ok_or_else(|| "arecord stdout missing".to_string())?;
+    let mouth = open_mouth(kind, dict)?;
     let result = if let Some(path) = partials {
         let cues = load_partials(path)?;
-        let mut duplex = Duplex::new(
-            StubMouth::new(),
-            ScriptedPartials::new(cues),
-            PrefixIndex::fixture(),
-        );
-        pump_reader(&mut duplex, &mut stdout, log)
+        let mut duplex = Duplex::new(mouth, ScriptedPartials::new(cues), PrefixIndex::fixture());
+        duplex.set_finish(true);
+        let spoken = pump_reader(&mut duplex, &mut stdout, log)?;
+        write_out(out_path, &spoken)
     } else if let Some(model) = model {
         let ear = VoskPartials::open(model, lib)?;
-        let mut duplex = Duplex::new(StubMouth::new(), ear, PrefixIndex::fixture());
-        pump_reader(&mut duplex, &mut stdout, log)
+        let mut duplex = Duplex::new(mouth, ear, PrefixIndex::fixture());
+        duplex.set_finish(true);
+        let spoken = pump_reader(&mut duplex, &mut stdout, log)?;
+        write_out(out_path, &spoken)
     } else {
         Err("pass --partials or --vosk-model. No transcript was invented.".into())
     };
@@ -152,31 +200,34 @@ fn drive_mic(
     result
 }
 
-fn pump<P: Partials>(
-    duplex: &mut Duplex<StubMouth, P>,
+fn pump<M: Mouth, P: Partials>(
+    duplex: &mut Duplex<M, P>,
     pcm: &[i16],
     log: &mut dyn Write,
-) -> Result<(), String> {
+) -> Result<Vec<i16>, String> {
     let mut offset = 0usize;
     let mut logged = 0usize;
+    let mut spoken = Vec::new();
     while offset + FRAME_SAMPLES <= pcm.len() {
         let frame = &pcm[offset..offset + FRAME_SAMPLES];
         let out: FrameOut = duplex
             .tick(frame)
             .map_err(|got| format!("frame is {got} samples"))?;
-        let _ = out;
+        spoken.extend_from_slice(&out.pcm);
         write_new(duplex.events(), &mut logged, log)?;
         offset += FRAME_SAMPLES;
     }
-    Ok(())
+    drain(duplex, &mut spoken, &mut logged, log)?;
+    Ok(spoken)
 }
 
-fn pump_reader<P: Partials>(
-    duplex: &mut Duplex<StubMouth, P>,
+fn pump_reader<M: Mouth, P: Partials>(
+    duplex: &mut Duplex<M, P>,
     input: &mut dyn Read,
     log: &mut dyn Write,
-) -> Result<(), String> {
+) -> Result<Vec<i16>, String> {
     let mut logged = 0usize;
+    let mut spoken = Vec::new();
     let mut buf = [0u8; FRAME_SAMPLES * 2];
     loop {
         if read_exact(input, &mut buf).is_err() {
@@ -187,11 +238,41 @@ fn pump_reader<P: Partials>(
             let at = index * 2;
             *slot = i16::from_le_bytes([buf[at], buf[at + 1]]);
         }
-        duplex
+        let out = duplex
             .tick(&frame)
             .map_err(|got| format!("frame is {got} samples"))?;
+        spoken.extend_from_slice(&out.pcm);
         write_new(duplex.events(), &mut logged, log)?;
     }
+    drain(duplex, &mut spoken, &mut logged, log)?;
+    Ok(spoken)
+}
+
+fn drain<M: Mouth, P: Partials>(
+    duplex: &mut Duplex<M, P>,
+    spoken: &mut Vec<i16>,
+    logged: &mut usize,
+    log: &mut dyn Write,
+) -> Result<(), String> {
+    let silence = [0i16; FRAME_SAMPLES];
+    let mut guard = 0u32;
+    while duplex.talking() && guard < 125 {
+        let out = duplex
+            .tick(&silence)
+            .map_err(|got| format!("frame is {got} samples"))?;
+        spoken.extend_from_slice(&out.pcm);
+        write_new(duplex.events(), logged, log)?;
+        guard += 1;
+    }
+    Ok(())
+}
+
+fn write_out(path: Option<&Path>, pcm: &[i16]) -> Result<(), String> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    write_wav(path, pcm).map_err(|err| err.0)?;
+    eprintln!("wrote {} samples {} rate 16000", path.display(), pcm.len());
     Ok(())
 }
 
@@ -271,9 +352,11 @@ fn json_text(line: &str, key: &str) -> Option<String> {
 }
 
 fn need(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<PathBuf, String> {
-    args.next()
-        .map(PathBuf::from)
-        .ok_or_else(|| format!("{flag} needs a path"))
+    need_string(args, flag).map(PathBuf::from)
+}
+
+fn need_string(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {
+    args.next().ok_or_else(|| format!("{flag} needs a value"))
 }
 
 fn print_help() {
@@ -281,14 +364,19 @@ fn print_help() {
         "horbm-duplex-poc\n\
          \n\
          --measure                         synthetic two-sided gate, prints numbers\n\
+         --mouth chimera|piper|stub        chimera is the default; piper is not linked\n\
+         --stub-mouth                      same as --mouth stub\n\
+         --dict <cmudict>                  optional CMUdict (.txt or .gz); else letter-to-sound\n\
          --wav <file.wav>                  16-bit PCM (resampled to 16 kHz mono)\n\
          --partials <file.jsonl>           scripted lines {{\"t_ms\":0,\"text\":\"where\"}}\n\
+         --out <file.wav>                  what the mouth played, 16 kHz mono, not committed\n\
          --vosk-model <dir>                streaming partials, CPU, no GPU init\n\
          --vosk-lib <libvosk.so>           optional dlopen path\n\
          --mic                             arecord on the default device, or an error\n\
          --log <file.jsonl>                events (default stdout)\n\
          \n\
          The loop is one thread. OMP_NUM_THREADS and OPENBLAS_NUM_THREADS are set to 2\n\
-         before Vosk loads. A card miss is exactly \"I don't know.\" No socket is bound."
+         before Vosk loads. A card miss is exactly \"I don't know.\" No socket is bound.\n\
+         Exit 0 is the gate or a finished file. Exit 1 is a failed gate or a bad argument."
     );
 }

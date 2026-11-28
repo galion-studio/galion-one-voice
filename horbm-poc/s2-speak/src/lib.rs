@@ -12,5 +12,5 @@ pub use clause::split_clause;
 pub use mood::{resolve, Prosody};
 pub use speak::{
     artic_names, decode_dict, text_f0, ChunkMeta, SayReport, Speaker, Step, When, BENCH_SENTENCES,
-    CHUNK_MS, CHUNK_SAMPLES, SAMPLE_RATE,
+    CHUNK_MS, CHUNK_SAMPLES, DUPLEX_LEAD_S, DUPLEX_RATE, SAMPLE_RATE,
 };

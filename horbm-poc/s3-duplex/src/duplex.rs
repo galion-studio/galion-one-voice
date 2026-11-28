@@ -174,6 +174,10 @@ pub struct Duplex<M, P> {
     silence_next: bool,
     onset_ms: Option<u64>,
     t_ms: u64,
+    /// When set, the remainder runs until the mouth finishes (capped), so a
+    /// WAV can hold the whole reply. The measure gate leaves this off and
+    /// keeps four remainder frames, enough for the barge.
+    finish: bool,
     log: Vec<Event>,
 }
 
@@ -197,8 +201,18 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
             silence_next: false,
             onset_ms: None,
             t_ms: 0,
+            finish: false,
             log: Vec::new(),
         }
+    }
+
+    /// Speak the remainder until the mouth is done, or 10 s, whichever is first.
+    pub fn set_finish(&mut self, finish: bool) {
+        self.finish = finish;
+    }
+
+    pub fn talking(&self) -> bool {
+        matches!(self.floor, Floor::Talk(_))
     }
 
     pub fn t_ms(&self) -> u64 {
@@ -307,7 +321,7 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
             Floor::Talk(talk) => (talk.rest.clone(), talk.index, talk.left),
             Floor::Listen => return,
         };
-        if left == 0 {
+        if left == 0 || (index > 0 && !self.mouth.speaking()) {
             self.floor = Floor::Listen;
             return;
         }
@@ -456,9 +470,16 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         });
         self.answered = partial.to_string();
         self.guess_id = None;
-        // A few frames of the remainder so a barge has a mouth to stop.
-        // Atomic lines (including the miss) have no remainder: one chunk.
-        let left = if rest.is_empty() { 0 } else { 4 };
+        // Four remainder frames are enough for the barge gate. The file path
+        // asks to finish the sentence. Atomic lines, including the miss, are
+        // one chunk. 125 frames is 10 s, the runaway cap.
+        let left = if rest.is_empty() {
+            0
+        } else if self.finish {
+            125
+        } else {
+            4
+        };
         if left == 0 {
             self.floor = Floor::Listen;
         } else {

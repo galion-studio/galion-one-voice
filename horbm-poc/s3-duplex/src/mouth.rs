@@ -1,7 +1,12 @@
-//! Mouth plug. S1 renders a CHIMERA body frame. S2 fills `text` from
-//! incremental articulation. This crate ships a stub so the loop runs now.
+//! Mouth plug. One call is one 80 ms chunk (1 280 samples, 16 kHz, mono s16).
 //!
-//! One call is one 80 ms chunk (1 280 samples, 16 kHz, mono s16).
+//! [`Mouth`] is the seam for later crates:
+//! - `horbm-poc/m1-mouth` implements this for Piper (`--mouth piper`)
+//! - `horbm-poc/m2-expressive` replaces [`ChunkKind::Backchannel`]
+//!
+//! This workspace ships CHIMERA (`--mouth chimera`, the default) and the
+//! tone stub (`--mouth stub` or `--stub-mouth`). Piper is named and refused
+//! until that crate is a workspace member. No samples are invented for it.
 
 use crate::{FRAME_SAMPLES, SAMPLE_RATE};
 
@@ -57,6 +62,35 @@ impl MouthChunk {
 pub trait Mouth {
     fn speak_chunk(&mut self, chunk: SpeakChunk<'_>) -> MouthChunk;
     fn cancel(&mut self);
+    /// False once the open utterance has no more samples.
+    /// The stub stays true; the duplex frame budget ends it.
+    fn speaking(&self) -> bool {
+        true
+    }
+
+    /// How many [`Mouth::speak_chunk`] calls have run. The measure uses this
+    /// to time ticks that actually rendered.
+    fn renders(&self) -> u64 {
+        0
+    }
+}
+
+impl Mouth for Box<dyn Mouth> {
+    fn speak_chunk(&mut self, chunk: SpeakChunk<'_>) -> MouthChunk {
+        (**self).speak_chunk(chunk)
+    }
+
+    fn cancel(&mut self) {
+        (**self).cancel();
+    }
+
+    fn speaking(&self) -> bool {
+        (**self).speaking()
+    }
+
+    fn renders(&self) -> u64 {
+        (**self).renders()
+    }
 }
 
 /// Tone mouth. Speech is a windowed 180 Hz tone. A nod uses the same

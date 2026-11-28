@@ -4,8 +4,12 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 publish = false
-description = "CPU duplex-feel loop. One 80 ms clock for ear and mouth. Stub mouth until S1 and S2 plug in."
+description = "CPU duplex-feel loop. One 80 ms clock for ear and mouth. CHIMERA mouth, stub behind a flag."
 
 [[bin]]
 name = "horbm-duplex-poc"
 path = "src/main.rs"
+
+[dependencies]
+s1-chimera = { path = "../s1-chimera" }
+s2-speak = { path = "../s2-speak" }

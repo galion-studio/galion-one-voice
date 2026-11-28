@@ -1,8 +1,9 @@
 # S3 duplex loop
 
 CPU cascade that shares one 80 ms clock between the ear and the mouth.
-S1 (`s1-chimera`) and S2 (`s2-speak`) are not linked. The mouth is a stub
-that implements `Mouth::speak_chunk`. A miss is exactly `I don't know.`
+S1 (`s1-chimera`) and S2 (`s2-speak`) are in this workspace. The mouth is
+CHIMERA: S2 turns text into gestures, S1 hums the backchannel. `--mouth stub`
+and `--stub-mouth` keep the tone. A miss is exactly `I don't know.`
 No GPU, no socket, no Ollama, no GitHub Actions.
 
 This file is the research, the plan, what was built, and how to measure it.
@@ -53,9 +54,11 @@ Cascades that already feel full-duplex, and the idea taken from each:
   log, mouth behind a trait.
   [backchannel](https://github.com/nabaruns/backchannel)
 
-The body, when S1 lands, is CHIMERA
-([chimera-vocal-synth](https://github.com/jamesondh/chimera-vocal-synth), MIT).
-This crate does not vendor it.
+The body is CHIMERA
+([chimera-vocal-synth](https://github.com/jamesondh/chimera-vocal-synth), MIT,
+pinned `68b4bc7b`). This crate does not vendor it. Piper (`m1-mouth`) and the
+nonverbal layer (`m2-expressive`) are not in this workspace. `--mouth piper`
+exits 1 and does not invent audio. `ChunkKind::Backchannel` is the nod seam.
 
 ## 2. Plan
 
@@ -84,8 +87,17 @@ One 80 ms tick does both bands:
    frame-start of the answer minus frame-start of the last voiced frame.
 
 `Mouth::speak_chunk` is the plug. `index` 0 starts an utterance. A
-`Backchannel` chunk must not move S2's articulator. `cancel` drops that
-state. The stub tones speech at peak 4000 and nods at peak ≤ 110.
+`Backchannel` chunk is a second CHIMERA voice on the `/m/` hum (volume 0.7,
+F0 150 Hz through `BodyFrame`), so it does not move the speech articulator.
+`cancel` drops the gestural score. The stub, behind `--stub-mouth`, still
+tones speech at peak 4000 and nods at peak ≤ 110.
+
+The speech path is `Speaker::start_at` / `next_chunk` in `s2-speak`, at
+16 kHz (1280 samples), lead 0 so the word is inside the first 80 ms. The
+offline `s2-say` path stays at 48 kHz with the 50 ms chimera-cli lead.
+`--mouth chimera` is the default. `--dict` loads CMUdict; without it the
+mouth uses CHIMERA's letter-to-sound rules. The measure gate does not
+download a dictionary.
 
 JSONL events for the 7881 panel: `partial`, `guess`, `eot`, `speak_start`,
 `backchannel`, `barge_in`. Each line has `t_ms`.
@@ -97,18 +109,20 @@ workspace.
 
 ```
 horbm-poc/s3-duplex/
-  src/lib.rs          clocks
-  src/mouth.rs        trait + stub
-  src/prosody.rs      energy, pitch
-  src/eot.rs          eot.toml branches
-  src/backchannel.rs  nods and the lexicon
-  src/prefix.rs       English trie + covering confirm
-  src/partials.rs     scripted partials
-  src/vosk.rs         dlopen libvosk, optional
-  src/duplex.rs       the tick and the JSONL
-  src/wav.rs          read a path, never commit it
-  src/measure.rs      the scripted gate
-  src/main.rs         --measure, --wav, --mic
+  src/lib.rs            clocks
+  src/mouth.rs          trait, stub, Box<dyn Mouth>
+  src/chimera_mouth.rs  s2 text path + s1 mm-hm hum
+  src/select.rs         --mouth chimera|piper|stub
+  src/prosody.rs        energy, pitch
+  src/eot.rs            eot.toml branches
+  src/backchannel.rs    nods and the lexicon
+  src/prefix.rs         English trie + covering confirm
+  src/partials.rs       scripted partials
+  src/vosk.rs           dlopen libvosk, optional
+  src/duplex.rs         the tick and the JSONL
+  src/wav.rs            read or write a path, never commit it
+  src/measure.rs        the scripted gate
+  src/main.rs           --measure, --wav, --out, --mic
 ```
 
 Binary: `horbm-duplex-poc`. One thread. Before Vosk loads, `OMP_NUM_THREADS`
@@ -143,11 +157,15 @@ Ten finished turns (strong fall, mild fall, question rise):
 - Loop RTF is tick wall time divided by input audio duration. The tone
   generator is not included. The loop is one thread.
 
-PASS = loop RTF < 1, response-gap p50 < 300 ms, every barge stop ≤ 160 ms.
+PASS = loop RTF < 1, mouth-tick p95 < 80 ms, first mouth audio < 200 ms,
+response-gap p50 < 300 ms, every barge stop ≤ 160 ms. The 0.3 RTF figure
+is a target. The gate is RTF < 1.
 
 ### VM hint (not the laptop gate)
 
-`cargo run --release -- --measure` on this VM, one run:
+`cargo run --release -p horbm-duplex-poc -- --measure` on this VM, one run,
+CHIMERA mouth, no dictionary. Mouth-tick times are the ticks that called
+`speak_chunk` (guess, nod, or speech). Idle ear ticks are not in that p95.
 
 | Field | Value |
 |---|---|
@@ -157,9 +175,12 @@ PASS = loop RTF < 1, response-gap p50 < 300 ms, every barge stop ≤ 160 ms.
 | logical cpus | 4 |
 | loop threads | 1 |
 | OMP / OpenBLAS cap | 2 |
+| rustc | 1.100.1 (20ddd0171 2026-11-25) |
 | audio | 21120 ms |
-| tick wall | 4.341 ms |
-| RTF | 0.0002 |
+| tick wall | 280.064 ms |
+| RTF | 0.0133 |
+| mouth ticks | 33 |
+| mouth p50 / p95 / max | 7.874 / 11.196 / 12.213 ms |
 | response n | 10 |
 | response gap p50 / p95 | 80 / 160 ms |
 | first mouth p50 / p95 | 80 / 80 ms |
@@ -169,9 +190,17 @@ PASS = loop RTF < 1, response-gap p50 < 300 ms, every barge stop ≤ 160 ms.
 | flat hold | 720 ms |
 | verdict | PASS |
 
-A second release run of the same test printed tick wall 3.860 ms and RTF
-0.0002. Same gaps. Debug `cargo test` also passed the gate on this VM
-(RTF well under 1). Do not treat any of these as the laptop result.
+The release integration test on the same VM printed tick wall 270.983 ms,
+RTF 0.0128, mouth p95 8.857 ms, mouth max 8.857 ms. Same gaps, same barge,
+same nods, `pass=true`. Do not treat either as the laptop result.
+
+One file run, not part of the gate. Input `/tmp/user-kettle.wav` (0.96 s,
+16 kHz, eight falling tones then silence) and scripted partials for
+`where is the kettle`. Output `/tmp/samantha.wav` (not committed): 43520
+samples, 2.72 s, 16 kHz mono, peak 14109, whole-file RMS 1940.3, first
+non-zero sample at 0.646 s, last at 2.506 s. The log said
+`speak_start` text `The kettle`, `gap_ms` 80. `--mouth piper --measure`
+exited 1.
 
 ## 5. Laptop commands
 
@@ -181,15 +210,43 @@ is the second command. It prints `pass=true` or exits 1.
 ```bash
 cd /mnt/g/galion/work/horbm-poc
 cargo test --release -- --nocapture
-cargo run --release -- --measure
+cargo run --release -p horbm-duplex-poc -- --measure
 ```
 
-Offline WAV (the file stays where you point; do not commit it). Partials
-are JSONL lines `{"t_ms":0,"text":"where"}`.
+Exit 0 is PASS (`pass=true`). Exit 1 is a failed gate, a missing file, or
+`--mouth piper` (that crate is not linked). Nothing binds a port. Nothing
+listens unless you pass `--mic`.
+
+Offline WAV. The input stays where you point. `--out` is what the mouth
+played, including the reply finished after the input ends. Do not commit
+either file. Partials are JSONL lines `{"t_ms":0,"text":"where"}`.
 
 ```bash
 cd /mnt/g/galion/work/horbm-poc
-cargo run --release -- --wav /tmp/user.wav --partials /tmp/partials.jsonl --log /tmp/duplex.jsonl
+cargo run --release -p horbm-duplex-poc -- \
+  --wav /tmp/user.wav \
+  --partials /tmp/partials.jsonl \
+  --out /tmp/samantha.wav \
+  --log /tmp/duplex.jsonl
+```
+
+Optional dictionary, fetched and not committed:
+
+```bash
+cd /mnt/g/galion/work/horbm-poc
+sh s2-speak/scripts/fetch-dict.sh
+cargo run --release -p horbm-duplex-poc -- \
+  --wav /tmp/user.wav \
+  --partials /tmp/partials.jsonl \
+  --dict s2-speak/data/cmudict.txt.gz \
+  --out /tmp/samantha.wav
+```
+
+The tone mouth, if you want the old clock without CHIMERA:
+
+```bash
+cd /mnt/g/galion/work/horbm-poc
+cargo run --release -p horbm-duplex-poc -- --measure --stub-mouth
 ```
 
 Live mic, streaming Vosk, only when `arecord` and a local model are present.
@@ -200,7 +257,7 @@ be omitted when `libvosk.so` is already on the loader path; otherwise pass
 
 ```bash
 cd /mnt/g/galion/work/horbm-poc
-cargo run --release -- --mic \
+cargo run --release -p horbm-duplex-poc -- --mic \
   --vosk-model "$GALION_VOSK_MODEL" \
   --vosk-lib "$GALION_VOSK_LIB" \
   --log /tmp/duplex.jsonl
