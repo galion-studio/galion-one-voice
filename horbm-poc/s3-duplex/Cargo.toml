@@ -1,0 +1,11 @@
+[package]
+name = "horbm-duplex-poc"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "CPU duplex-feel loop. One 80 ms clock for ear and mouth. Stub mouth until S1 and S2 plug in."
+
+[[bin]]
+name = "horbm-duplex-poc"
+path = "src/main.rs"

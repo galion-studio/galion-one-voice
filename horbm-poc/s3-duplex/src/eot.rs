@@ -1,0 +1,299 @@
+//! End-of-turn. Thresholds are `crates/horbm-ear/eot.toml`, compiled there
+//! with `include_str`. The branches match `Scorer::decide` and
+//! `classify_listen` in `crates/horbm-ear/src/eot.rs`.
+//!
+//! A filler or an unfinished word holds until `hold_pause_ms` (720).
+//! A strong fall or a question rise yields at `yield_pause_ms` (80).
+//! A mild fall yields at `mild_pause_ms` (160). A flat contour holds
+//! until 720. The nod slot is only a mild fall on the first quiet frame.
+
+use std::collections::VecDeque;
+
+use crate::prosody::Cue;
+
+pub const FALL_SEMITONES: f32 = 1.2;
+pub const STRONG_FALL_SEMITONES: f32 = 4.0;
+pub const RISE_SEMITONES: f32 = 1.5;
+pub const ENERGY_RATIO: f32 = 0.65;
+pub const YIELD_PAUSE_MS: u32 = 80;
+pub const MILD_PAUSE_MS: u32 = 160;
+pub const HOLD_PAUSE_MS: u32 = 720;
+pub const MIN_VOICED: usize = 3;
+pub const TRAIL: usize = 4;
+pub const PACE_MIN_HZ: f32 = 1.5;
+pub const PACE_DROP_RATIO: f32 = 0.5;
+
+const FILLERS: &[&str] = &["um", "uh", "er", "erm", "hmm", "ah", "uhm", "umm", "mm"];
+const UNFINISHED: &[&str] = &[
+    "and", "but", "or", "so", "because", "cause", "the", "a", "an", "to", "of", "in", "on", "at",
+    "with", "for", "from", "my", "your", "his", "her", "their", "our", "like", "that", "which",
+    "who", "if", "when", "while", "then", "is", "are", "was", "were", "i", "i'm", "we", "you",
+    "it's", "this", "about", "into", "than", "as", "by", "not", "very",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnMsg {
+    Hold,
+    Yield { question: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListenCue {
+    None,
+    ClauseFall,
+    QuestionRise,
+    Filler,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Voiced {
+    f0: f32,
+    energy: f32,
+    rate: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Scorer {
+    tail: VecDeque<Voiced>,
+    gap_ms: u32,
+    listen: ListenCue,
+}
+
+impl Default for Scorer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Scorer {
+    pub fn new() -> Self {
+        Self {
+            tail: VecDeque::new(),
+            gap_ms: 0,
+            listen: ListenCue::None,
+        }
+    }
+
+    pub fn listen(&self) -> ListenCue {
+        self.listen
+    }
+
+    pub fn push(&mut self, cue: Cue, partial: &str) -> TurnMsg {
+        if cue.voiced {
+            if cue.f0_hz.is_finite() && cue.f0_hz > 0.0 && cue.energy.is_finite() {
+                if self.gap_ms >= YIELD_PAUSE_MS {
+                    self.tail.clear();
+                }
+                self.tail.push_back(Voiced {
+                    f0: cue.f0_hz,
+                    energy: cue.energy.max(0.0),
+                    rate: if cue.speaking_rate_hz.is_finite() {
+                        cue.speaking_rate_hz.max(0.0)
+                    } else {
+                        0.0
+                    },
+                });
+                while self.tail.len() > TRAIL {
+                    self.tail.pop_front();
+                }
+            }
+            self.gap_ms = 0;
+            self.listen = ListenCue::None;
+            return TurnMsg::Hold;
+        }
+        self.gap_ms = cue.pause_ms;
+        let turn = self.decide(partial, cue.pause_ms);
+        self.listen = self.classify_listen(partial, cue.pause_ms, turn);
+        turn
+    }
+
+    fn decide(&self, partial: &str, pause_ms: u32) -> TurnMsg {
+        if partial.trim().is_empty() {
+            return TurnMsg::Hold;
+        }
+        let word = last_word(partial);
+        let holding = word.as_deref().is_some_and(holds);
+        if holding && pause_ms < HOLD_PAUSE_MS {
+            return TurnMsg::Hold;
+        }
+        if holding && pause_ms >= HOLD_PAUSE_MS {
+            return TurnMsg::Yield { question: false };
+        }
+        if word.is_none() || self.tail.len() < MIN_VOICED {
+            return TurnMsg::Hold;
+        }
+        let Some((semis, energy_drop, pace_drop)) = self.contour() else {
+            return TurnMsg::Hold;
+        };
+        let strong = semis <= -STRONG_FALL_SEMITONES && energy_drop;
+        let mild = semis <= -FALL_SEMITONES && energy_drop && !pace_drop;
+        let question = semis >= RISE_SEMITONES;
+        if strong && pause_ms >= YIELD_PAUSE_MS {
+            return TurnMsg::Yield { question: false };
+        }
+        if question && pause_ms >= YIELD_PAUSE_MS {
+            return TurnMsg::Yield { question: true };
+        }
+        if mild && pause_ms >= MILD_PAUSE_MS {
+            return TurnMsg::Yield { question: false };
+        }
+        if pause_ms >= HOLD_PAUSE_MS {
+            return TurnMsg::Yield { question: false };
+        }
+        TurnMsg::Hold
+    }
+
+    fn contour(&self) -> Option<(f32, bool, bool)> {
+        if self.tail.len() < MIN_VOICED {
+            return None;
+        }
+        let early = self.tail.front().map(|sample| sample.f0).unwrap_or(0.0);
+        let late = self.tail.back().copied().unwrap_or(Voiced {
+            f0: 0.0,
+            energy: 0.0,
+            rate: 0.0,
+        });
+        let semis = semitones(early, late.f0);
+        let peak = self
+            .tail
+            .iter()
+            .map(|sample| sample.energy)
+            .fold(0.0f32, f32::max)
+            .max(1.0e-6);
+        let energy_drop = late.energy / peak <= ENERGY_RATIO;
+        let pace_drop = pace_dropped(&self.tail);
+        Some((semis, energy_drop, pace_drop))
+    }
+
+    fn classify_listen(&self, partial: &str, pause_ms: u32, turn: TurnMsg) -> ListenCue {
+        if !matches!(turn, TurnMsg::Hold) || pause_ms == 0 {
+            return ListenCue::None;
+        }
+        let Some(word) = last_word(partial) else {
+            return ListenCue::None;
+        };
+        if holds(&word) {
+            return ListenCue::Filler;
+        }
+        let Some((semis, energy_drop, pace_drop)) = self.contour() else {
+            return ListenCue::None;
+        };
+        if semis >= RISE_SEMITONES {
+            return ListenCue::QuestionRise;
+        }
+        let fell = semis <= -FALL_SEMITONES && energy_drop && !pace_drop;
+        if fell && pause_ms >= YIELD_PAUSE_MS && pause_ms < MILD_PAUSE_MS {
+            return ListenCue::ClauseFall;
+        }
+        ListenCue::None
+    }
+}
+
+fn pace_dropped(tail: &VecDeque<Voiced>) -> bool {
+    let Some(early) = tail.front() else {
+        return false;
+    };
+    let Some(late) = tail.back() else {
+        return false;
+    };
+    early.rate >= PACE_MIN_HZ && late.rate <= early.rate * PACE_DROP_RATIO
+}
+
+fn semitones(early_hz: f32, late_hz: f32) -> f32 {
+    if early_hz <= 1.0 || late_hz <= 1.0 {
+        return 0.0;
+    }
+    12.0 * (late_hz / early_hz).ln() / std::f32::consts::LN_2
+}
+
+fn holds(word: &str) -> bool {
+    FILLERS.contains(&word) || UNFINISHED.contains(&word)
+}
+
+fn last_word(partial: &str) -> Option<String> {
+    let raw = partial.split_whitespace().last()?;
+    let trimmed = raw.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '\'');
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_ascii_lowercase())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn voiced(f0: f32, energy: f32) -> Cue {
+        Cue {
+            voiced: true,
+            f0_hz: f0,
+            energy,
+            speaking_rate_hz: 3.0,
+            pause_ms: 0,
+        }
+    }
+
+    fn quiet(pause_ms: u32) -> Cue {
+        Cue {
+            voiced: false,
+            f0_hz: 0.0,
+            energy: 0.0,
+            speaking_rate_hz: 0.0,
+            pause_ms,
+        }
+    }
+
+    #[test]
+    fn a_strong_fall_yields_at_80_ms_and_a_mild_fall_waits_for_160() {
+        let mut strong = Scorer::new();
+        for (f0, energy) in [
+            (230.0, 8_000.0),
+            (200.0, 7_000.0),
+            (175.0, 4_000.0),
+            (155.0, 2_000.0),
+        ] {
+            assert_eq!(strong.push(voiced(f0, energy), "kettle"), TurnMsg::Hold);
+        }
+        assert_eq!(
+            strong.push(quiet(80), "kettle"),
+            TurnMsg::Yield { question: false }
+        );
+        assert_eq!(strong.listen(), ListenCue::None);
+
+        let mut mild = Scorer::new();
+        for (f0, energy) in [
+            (200.0, 8_000.0),
+            (196.0, 8_000.0),
+            (188.0, 7_000.0),
+            (180.0, 4_000.0),
+        ] {
+            assert_eq!(mild.push(voiced(f0, energy), "kettle"), TurnMsg::Hold);
+        }
+        assert_eq!(mild.push(quiet(80), "kettle"), TurnMsg::Hold);
+        assert_eq!(mild.listen(), ListenCue::ClauseFall);
+        assert_eq!(
+            mild.push(quiet(160), "kettle"),
+            TurnMsg::Yield { question: false }
+        );
+    }
+
+    #[test]
+    fn an_unfinished_word_holds_through_a_short_pause() {
+        let mut scorer = Scorer::new();
+        for (f0, energy) in [
+            (230.0, 8_000.0),
+            (200.0, 7_000.0),
+            (175.0, 4_000.0),
+            (155.0, 2_000.0),
+        ] {
+            scorer.push(voiced(f0, energy), "the kettle and");
+        }
+        assert_eq!(scorer.push(quiet(160), "the kettle and"), TurnMsg::Hold);
+        assert_eq!(scorer.listen(), ListenCue::Filler);
+        assert_eq!(
+            scorer.push(quiet(720), "the kettle and"),
+            TurnMsg::Yield { question: false }
+        );
+    }
+}
