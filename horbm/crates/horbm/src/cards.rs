@@ -100,6 +100,10 @@ struct Indexed {
     id: String,
     gist: String,
     n_tokens: usize,
+    /// Normalised title and aliases. An exact phrase match is tried before
+    /// the content-token covering lookup, so a smalltalk line whose words
+    /// are stopwords ("how are you") still hits its card.
+    phrases: Vec<String>,
 }
 
 impl KnowledgeCards {
@@ -195,19 +199,49 @@ impl KnowledgeCards {
                 id: card.id,
                 gist: card.gist,
                 n_tokens,
+                phrases: card.phrases,
             });
         }
         Self { cards, postings }
     }
-}
 
-impl CardLookup for KnowledgeCards {
-    fn len(&self) -> usize {
-        self.cards.len()
+    /// Exact title or alias. One card, or none. A tie is not a guess.
+    fn phrase_card(&self, query: &str) -> Option<&Indexed> {
+        let key = phrase_key(query);
+        if key.is_empty() {
+            return None;
+        }
+        let mut found: Option<&Indexed> = None;
+        for card in &self.cards {
+            if !card.phrases.iter().any(|phrase| phrase == &key) {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some(card);
+        }
+        found
     }
 
-    fn lookup(&self, query: &str) -> Option<CardHit> {
+    /// Same choice as [`CardLookup::lookup`], plus the numbers a caller
+    /// needs before it speaks the card. A phrase hit is the title or an
+    /// alias. A cover hit is the shortest card that contains every content
+    /// token. This does not change which card [`CardLookup::lookup`] returns.
+    pub fn find(&self, query: &str) -> Option<CardFind> {
         let terms = index_tokens(query);
+        let strong = terms.iter().filter(|term| is_strong_term(term)).count();
+        if let Some(card) = self.phrase_card(query) {
+            return Some(CardFind {
+                id: card.id.clone(),
+                gist: card.gist.clone(),
+                phrase: true,
+                query_terms: terms.len(),
+                strong_terms: strong,
+                haystack_tokens: card.n_tokens,
+                in_title: true,
+            });
+        }
         if terms.is_empty() {
             return None;
         }
@@ -233,7 +267,6 @@ impl CardLookup for KnowledgeCards {
                 .cmp(&right.n_tokens)
                 .then_with(|| left.id.cmp(&right.id))
         });
-        // The ranker reads the shortest four. It does not walk the pack again.
         let mut scored = [crate::rank::ScoredCandidate {
             id: "",
             gist: "",
@@ -252,9 +285,78 @@ impl CardLookup for KnowledgeCards {
             n += 1;
         }
         let chosen = crate::rank::rank_by_margin(&scored[..n])?;
-        Some(CardHit {
+        let haystack_tokens = chosen.haystack_tokens;
+        let phrases = self
+            .cards
+            .iter()
+            .find(|card| card.id == chosen.id)
+            .map(|card| card.phrases.as_slice())
+            .unwrap_or(&[]);
+        Some(CardFind {
             id: chosen.id.to_string(),
             gist: chosen.gist.to_string(),
+            phrase: false,
+            query_terms: terms.len(),
+            strong_terms: strong,
+            haystack_tokens,
+            in_title: content_in_title(phrases, &terms),
+        })
+    }
+}
+
+fn content_in_title(phrases: &[String], terms: &[String]) -> bool {
+    let mut title = std::collections::BTreeSet::new();
+    for phrase in phrases {
+        for token in index_tokens(phrase) {
+            title.insert(token);
+        }
+    }
+    terms
+        .iter()
+        .any(|term| is_strong_term(term) && title.contains(term))
+}
+
+/// What [`KnowledgeCards::find`] chose, and how specific the match was.
+///
+/// [`CardLookup::lookup`] still returns the same id. Callers that speak a
+/// card can refuse a cover hit whose content words are only in the body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardFind {
+    pub id: String,
+    pub gist: String,
+    pub phrase: bool,
+    pub query_terms: usize,
+    pub strong_terms: usize,
+    pub haystack_tokens: usize,
+    /// A content word of the query is in the title or an alias.
+    pub in_title: bool,
+}
+
+impl CardFind {
+    /// An exact title or alias is confident. A covering hit speaks only
+    /// when a content word sits in the title or an alias. A word that
+    /// appears only in the body is not enough, even on a short card.
+    /// "what's your name" against a verse fails this. "where is the kettle"
+    /// against a kettle title passes.
+    pub fn confident(&self) -> bool {
+        if self.phrase {
+            return true;
+        }
+        self.in_title
+    }
+}
+
+impl CardLookup for KnowledgeCards {
+    fn len(&self) -> usize {
+        self.cards.len()
+    }
+
+    fn lookup(&self, query: &str) -> Option<CardHit> {
+        // The ranker still reads the shortest four. `find` does not change
+        // which card this returns.
+        self.find(query).map(|hit| CardHit {
+            id: hit.id,
+            gist: hit.gist,
         })
     }
 }
@@ -294,6 +396,8 @@ struct Parsed {
     gist: String,
     origin: String,
     hay: String,
+    /// Normalised title and aliases. Exact match, not the stopword index.
+    phrases: Vec<String>,
     /// `research_only` or `not_for` contains `answer`. Not an answer card.
     blocks_answer: bool,
 }
@@ -667,13 +771,48 @@ fn one_card(value: &Value, file: &RawFile, check_name: bool) -> Result<Option<Pa
     }
     let research_only = matches!(obj.get("research_only"), Some(Value::Bool(true)));
     let not_for = string_list(obj.get("not_for"));
+    let mut phrases = Vec::new();
+    push_phrase(&mut phrases, &title);
+    for alias in &aliases {
+        push_phrase(&mut phrases, alias);
+    }
     Ok(Some(Parsed {
         id,
         gist,
         origin: file.rel.clone(),
         hay,
+        phrases,
         blocks_answer: blocks_answer(research_only, &not_for),
     }))
+}
+
+fn push_phrase(out: &mut Vec<String>, raw: &str) {
+    let key = phrase_key(raw);
+    if key.is_empty() || out.iter().any(|have| have == &key) {
+        return;
+    }
+    out.push(key);
+}
+
+/// Lowercase, punctuation to spaces, spaces collapsed. Not the stopword list.
+fn phrase_key(raw: &str) -> String {
+    let mut out = String::new();
+    let mut space = true;
+    for ch in raw.chars() {
+        if ch.is_alphanumeric() {
+            for lower in ch.to_lowercase() {
+                out.push(lower);
+            }
+            space = false;
+        } else if !space {
+            out.push(' ');
+            space = true;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
 }
 
 fn resolve_section(obj: &serde_json::Map<String, Value>, path: &str) -> Option<String> {
@@ -926,6 +1065,35 @@ fn push_token(out: &mut Vec<String>, cur: &mut String) {
     }
 }
 
+/// Content words that are too generic to make a long card a confident hit.
+/// "what's your name" is only these, so a verse that happens to contain
+/// them is not spoken.
+fn is_strong_term(term: &str) -> bool {
+    term.len() >= 3
+        && !matches!(
+            term,
+            "you"
+                | "your"
+                | "yours"
+                | "me"
+                | "my"
+                | "mine"
+                | "our"
+                | "ours"
+                | "name"
+                | "names"
+                | "they"
+                | "them"
+                | "their"
+                | "she"
+                | "her"
+                | "his"
+                | "him"
+                | "we"
+                | "us"
+        )
+}
+
 fn is_stopword(term: &str) -> bool {
     matches!(
         term,
@@ -1150,6 +1318,88 @@ mod tests {
         let dir = temp_dir("env");
         let found = knowledge_dir_from_env(Some(dir.to_str().unwrap())).unwrap();
         assert_eq!(found, dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_name_question_does_not_confidently_hit_a_long_verse() {
+        let dir = temp_dir("name");
+        std::fs::write(
+            dir.join("horbm").join("fixture-kettle.json"),
+            real_card(
+                "fixture-kettle",
+                "The kettle is on the hob.",
+                "The kettle is on the hob.",
+            ),
+        )
+        .unwrap();
+        let mut verse = String::from("it s your name ");
+        for n in 0..40 {
+            verse.push_str(&format!("alpha{n} "));
+        }
+        std::fs::write(
+            dir.join("horbm").join("world.religion.quran-9-5.json"),
+            real_card("world.religion.quran-9-5", "A long verse.", &verse),
+        )
+        .unwrap();
+        let mut hello = real_card("fixture-hello", "Hi there.", "Hi there. How can I help?");
+        hello = hello.replace(
+            "\"related\": []",
+            "\"related\": [],\n  \"aliases\": [\"hello\"]",
+        );
+        std::fs::write(dir.join("horbm").join("fixture-hello.json"), hello).unwrap();
+        let loaded = KnowledgeCards::load(&dir).unwrap();
+        let name = loaded.cards.find("what's your name").unwrap();
+        assert_eq!(name.id, "world.religion.quran-9-5");
+        assert!(!name.phrase);
+        assert_eq!(name.strong_terms, 0);
+        assert!(!name.confident());
+        let kettle = loaded.cards.find("where is the kettle").unwrap();
+        assert_eq!(kettle.id, "fixture-kettle");
+        assert!(kettle.confident());
+        let hello = loaded.cards.find("hello").unwrap();
+        assert_eq!(hello.id, "fixture-hello");
+        assert!(hello.phrase);
+        assert!(hello.confident());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_body_only_cover_is_not_confident_and_an_alias_word_is() {
+        let dir = temp_dir("body");
+        std::fs::write(
+            dir.join("horbm").join("fixture-note.json"),
+            real_card(
+                "fixture-note",
+                "A kitchen note.",
+                "Someone left the kettle on the side.",
+            ),
+        )
+        .unwrap();
+        let loaded = KnowledgeCards::load(&dir).unwrap();
+        let body = loaded.cards.find("what is a kettle").unwrap();
+        assert_eq!(body.id, "fixture-note");
+        assert!(!body.phrase);
+        assert!(!body.in_title);
+        assert!(!body.confident());
+        assert!(body.haystack_tokens <= 24);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = temp_dir("alias");
+        let mut card = real_card("fixture-hob", "On the hob.", "It sits on the left ring.");
+        card = card.replace(
+            "\"related\": []",
+            "\"related\": [],\n  \"aliases\": [\"kettle\"]",
+        );
+        std::fs::write(dir.join("horbm").join("fixture-hob.json"), card).unwrap();
+        let loaded = KnowledgeCards::load(&dir).unwrap();
+        let alias = loaded.cards.find("what is a kettle").unwrap();
+        assert_eq!(alias.id, "fixture-hob");
+        assert!(!alias.phrase);
+        assert!(alias.in_title);
+        assert!(alias.confident());
+        let exact = loaded.cards.find("hello");
+        assert!(exact.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

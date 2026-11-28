@@ -68,6 +68,24 @@ pub struct TurnOut {
     pub rest: String,
 }
 
+impl TurnOut {
+    /// `phrase` when the Galion phrasebook spoke, `miss` for exactly
+    /// `I don't know.`, otherwise `card`.
+    pub fn answer_source(&self) -> &'static str {
+        if self
+            .sources
+            .iter()
+            .any(|source| source.starts_with("phrase:"))
+        {
+            "phrase"
+        } else if self.reply.trim() == horbm::UNKNOWN_REPLY {
+            "miss"
+        } else {
+            "card"
+        }
+    }
+}
+
 pub trait ReplyEngine: Send {
     fn name(&self) -> &str;
     fn turn(&mut self, heard: &str) -> Result<TurnOut, String>;

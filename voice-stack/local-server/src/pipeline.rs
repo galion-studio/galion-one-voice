@@ -71,6 +71,10 @@ pub struct TurnProduct {
     /// Set when audio arrives slice by slice. `pcm` stays empty until
     /// [`TurnProduct::drain_audio`].
     pub(crate) feed: Option<AudioFeed>,
+    /// Duplex keeps the socket pace and does not mark the dot idle.
+    pub(crate) append: bool,
+    /// Drop speaker audio queued on this socket before the new slices.
+    pub(crate) cut: bool,
 }
 
 impl TurnProduct {
@@ -81,6 +85,8 @@ impl TurnProduct {
             rate: SPEAKER_RATE,
             reply: String::new(),
             feed: None,
+            append: false,
+            cut: false,
         }
     }
 
@@ -345,6 +351,8 @@ impl<R: ReplyEngine> FakePipeline<R> {
                     rate: SPEAKER_RATE,
                     reply,
                     feed: None,
+                    append: false,
+                    cut: false,
                 }
             }
         }

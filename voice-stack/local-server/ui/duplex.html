@@ -1,0 +1,364 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT
+     Copyright (c) 2026 Galion Labs
+     Duplex mic page. 16 kHz frames on /v1/samantha. No POST, no poll.
+     The dot and the Talk button both toggle the mic. Space does the same. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Galion</title>
+<style>
+  html,body{margin:0;min-height:100%;background:#0B0F14;color:#E6EDF3;
+    font:16px/1.4 "IBM Plex Sans",system-ui,sans-serif}
+  main{min-height:100%;min-height:100dvh;display:flex;flex-direction:column;align-items:center;
+    justify-content:center;gap:18px;box-sizing:border-box;position:relative;z-index:1;
+    padding:calc(24px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom))}
+  .kicker{margin:0;color:#A7B6C4;font:600 12px/1 "IBM Plex Sans",system-ui,sans-serif;
+    letter-spacing:.16em;text-transform:uppercase}
+  #mark,#talk{position:relative;z-index:2;pointer-events:auto;cursor:pointer;touch-action:manipulation;
+    -webkit-tap-highlight-color:transparent}
+  #mark{appearance:none;border:0;background:transparent;padding:8px;min-width:88px;min-height:88px}
+  #mark .dot{pointer-events:none;display:block}
+  #mark:focus-visible,#talk:focus-visible{outline:2px solid #58C4FF;outline-offset:3px}
+  .dot{width:88px;height:88px;border-radius:50%;background:#F5F5F7;
+    box-shadow:0 0 0 1px rgba(255,255,255,.35);opacity:.35}
+  .dot[data-state="listening"]{opacity:1}
+  .dot[data-state="thinking"]{opacity:1;background:#F5A524}
+  .dot[data-state="speaking"]{opacity:1;background:#58C4FF}
+  .state{margin:0;color:#A7B6C4;font-size:13px;letter-spacing:.08em;text-transform:uppercase}
+  #talk{appearance:none;display:flex;align-items:center;justify-content:center;
+    width:min(24rem,100%);min-height:72px;padding:0 20px;box-sizing:border-box;
+    border:1px solid #58C4FF;border-radius:11px;background:#58C4FF;color:#0B0F14;
+    font:600 1.35rem/1 "IBM Plex Sans",system-ui,sans-serif;letter-spacing:.01em}
+  #talk[data-state="listening"]{background:transparent;color:#E6EDF3;border-color:#58C4FF}
+  #talk[data-state="thinking"]{background:transparent;color:#E6EDF3;border-color:#F5A524}
+  #talk[data-state="speaking"]{background:#58C4FF;color:#0B0F14;border-color:#58C4FF}
+  #talk:active{filter:brightness(1.08)}
+  #turn-log{width:min(42rem,100%);max-height:32vh;display:flex;flex-direction:column;gap:6px;
+    padding:10px 12px;box-sizing:border-box;background:#131A22;border:1px solid #24303C;border-radius:11px}
+  #turn-log h2{margin:0;color:#A7B6C4;font:600 12px/1 "IBM Plex Sans",system-ui,sans-serif;
+    letter-spacing:.16em;text-transform:uppercase}
+  #log{margin:0;padding:0;list-style:none;overflow:auto;max-height:22vh;
+    font:13px/1.45 ui-monospace,monospace;color:#E6EDF3}
+  #log:empty{display:none}
+  #log li{padding:6px 0;border-top:1px solid #24303C;white-space:pre-wrap;word-break:break-word}
+  @media (max-width:720px){
+    #talk{min-height:64px;font-size:1.2rem}
+  }
+</style>
+</head>
+<body>
+<main>
+  <p class="kicker">Galion</p>
+  <button id="mark" type="button" aria-label="Talk">
+    <span id="dot" class="dot" data-state="idle"></span>
+  </button>
+  <button id="talk" type="button" data-state="idle" aria-pressed="false" aria-keyshortcuts="Space">Talk</button>
+  <p id="state" class="state">idle</p>
+  <section id="turn-log" aria-label="Turn log">
+    <h2>Log</h2>
+    <ol id="log"></ol>
+  </section>
+</main>
+<script>
+"use strict";
+const FRAME = 1280;
+const dot = document.getElementById("dot");
+const stateEl = document.getElementById("state");
+const talk = document.getElementById("talk");
+const mark = document.getElementById("mark");
+let ws, ctx, stream, nextAt = 0, sources = [], seq = 0, frame = [], carry = 0;
+let phase = "off", gen = 0;
+let turnRows = [], openTurn = null, lastPartial = "";
+
+function msField(n){ return typeof n === "number" && isFinite(n) ? (n + " ms") : "not measured"; }
+function sourceOf(list, reply, cardId){
+  const sources = Array.isArray(list) ? list.map(String) : [];
+  let fromCard = "", fromPack = "", miss = reply === "I don't know.";
+  for (const s of sources) {
+    if (s.indexOf("card:") === 0) fromCard = s.slice(5);
+    else if (s.indexOf("pack:") === 0 || s.indexOf("prefix:") === 0 || s.indexOf("dialogue:") === 0) fromPack = s.slice(s.indexOf(":") + 1);
+    else if (s === "honest:unknown" || s.indexOf("honest:") === 0) miss = true;
+  }
+  if (fromCard) return { source: "card", card: fromCard };
+  if (fromPack) return { source: "pack", card: fromPack || cardId || "" };
+  if (miss) return { source: "miss", card: cardId || "" };
+  if (cardId) return { source: "card", card: cardId };
+  return null;
+}
+function ensureTurn(){
+  if (!openTurn) {
+    openTurn = { heard: "", source: "", card: "", reply: "", ttfa: null, gap: null };
+    turnRows.push(openTurn);
+    if (turnRows.length > 24) turnRows.shift();
+  }
+  return openTurn;
+}
+function closeTurn(){ openTurn = null; }
+function renderLog(){
+  const ol = document.getElementById("log");
+  if (!ol) return;
+  ol.replaceChildren();
+  for (const row of turnRows) {
+    const li = document.createElement("li");
+    li.textContent = "heard: " + (row.heard || "—")
+      + " | source: " + (row.source || "—")
+      + " | card: " + (row.card || "—")
+      + " | reply: " + (row.reply || "—")
+      + " | ttfa: " + msField(row.ttfa)
+      + " | gap: " + msField(row.gap);
+    ol.appendChild(li);
+  }
+  ol.scrollTop = ol.scrollHeight;
+}
+function noteTurn(msg){
+  if (!msg || typeof msg !== "object") return;
+  if (msg.type === "turn") {
+    const row = ensureTurn();
+    if (typeof msg.reply === "string" && msg.reply) row.reply = msg.reply;
+    const got = sourceOf(msg.sources, row.reply, row.card);
+    if (got) { row.source = got.source; if (got.card) row.card = got.card; }
+    else if (typeof msg.source === "string" && msg.source && !row.source) row.source = msg.source;
+    renderLog();
+    return;
+  }
+  if (msg.type !== "duplex") return;
+  if (msg.event === "partial" && typeof msg.text === "string") { lastPartial = msg.text; return; }
+  if (msg.event === "eot") {
+    const heard = (typeof msg.text === "string" && msg.text) ? msg.text : lastPartial;
+    lastPartial = "";
+    if (openTurn && openTurn.heard) closeTurn();
+    ensureTurn().heard = heard || "";
+    renderLog();
+    return;
+  }
+  if (msg.event === "guess" && typeof msg.id === "string" && msg.id) {
+    ensureTurn().card = msg.id;
+    renderLog();
+    return;
+  }
+  if (msg.event === "speak_start") {
+    const row = ensureTurn();
+    if (typeof msg.text === "string" && msg.text) row.reply = msg.text;
+    if (typeof msg.gap_ms === "number" && isFinite(msg.gap_ms)) row.gap = msg.gap_ms;
+    const got = sourceOf([], row.reply, row.card);
+    if (got && !row.source) row.source = got.source;
+    renderLog();
+    return;
+  }
+  if (msg.event === "first_audio" && typeof msg.first_audio_ms === "number" && isFinite(msg.first_audio_ms)) {
+    ensureTurn().ttfa = msg.first_audio_ms;
+    renderLog();
+    return;
+  }
+  if (msg.event === "reply_done") { renderLog(); closeTurn(); }
+}
+
+function paintTalk(state){
+  const label = state === "listening" ? "Listening"
+    : state === "thinking" ? "Thinking"
+    : state === "speaking" ? "Speaking"
+    : "Talk";
+  talk.textContent = label;
+  talk.dataset.state = state === "idle" ? "idle" : state;
+  talk.setAttribute("aria-pressed", state === "idle" ? "false" : "true");
+  talk.setAttribute("aria-label", label);
+  mark.setAttribute("aria-label", label);
+}
+
+function setState(name) {
+  const state = ["listening", "thinking", "speaking"].includes(name) ? name : "idle";
+  dot.dataset.state = state;
+  stateEl.textContent = state;
+  paintTalk(state === "idle" && phase !== "off" ? "listening" : state);
+  if (state === "idle") stopPlayback();
+}
+
+function stopPlayback() {
+  for (const src of sources) {
+    try { src.stop(); } catch (e) {}
+  }
+  sources = [];
+  nextAt = 0;
+}
+
+function playPcm(pcm, rate) {
+  if (!ctx || !pcm.length) return;
+  const buf = ctx.createBuffer(1, pcm.length, rate);
+  const ch = buf.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  src.connect(ctx.destination);
+  const when = Math.max(ctx.currentTime + 0.02, nextAt);
+  src.start(when);
+  nextAt = when + buf.duration;
+  sources.push(src);
+  src.onended = () => {
+    const at = sources.indexOf(src);
+    if (at >= 0) sources.splice(at, 1);
+  };
+}
+
+function decodeFrame(buf) {
+  if (buf.byteLength < 8) return null;
+  const view = new DataView(buf);
+  const bytes = new Uint8Array(buf);
+  if (bytes[0] !== 71 || bytes[1] !== 83 || bytes[2] !== 1) return null;
+  if (bytes[3] !== 1) return null;
+  const rate = bytes[4] === 1 ? 16000 : 24000;
+  const n = (buf.byteLength - 8) / 2;
+  const pcm = new Int16Array(n);
+  for (let i = 0; i < n; i++) pcm[i] = view.getInt16(8 + i * 2, true);
+  return { rate, pcm };
+}
+
+function sendFrame(samples) {
+  if (!ws || ws.readyState !== 1) return;
+  const buf = new ArrayBuffer(8 + samples.length * 2);
+  const bytes = new Uint8Array(buf);
+  const view = new DataView(buf);
+  bytes[0] = 71; bytes[1] = 83; bytes[2] = 1; bytes[3] = 0; bytes[4] = 1;
+  seq = (seq + 1) & 65535;
+  view.setUint16(6, seq, true);
+  for (let i = 0; i < samples.length; i++) view.setInt16(8 + i * 2, samples[i], true);
+  ws.send(buf);
+}
+
+function pushMic(input, inRate) {
+  const step = inRate / 16000;
+  let pos = carry;
+  while (pos < input.length) {
+    const i = Math.floor(pos);
+    const frac = pos - i;
+    const a = input[i] || 0;
+    const b = input[Math.min(i + 1, input.length - 1)] || a;
+    const s = Math.max(-1, Math.min(1, a + (b - a) * frac));
+    frame.push((s * 32767) | 0);
+    if (frame.length === FRAME) {
+      sendFrame(frame);
+      frame = [];
+    }
+    pos += step;
+  }
+  carry = pos - input.length;
+}
+
+function onMessage(event) {
+  if (typeof event.data === "string") {
+    let msg;
+    try { msg = JSON.parse(event.data); } catch (e) { return; }
+    noteTurn(msg);
+    if (msg.type === "dot" && msg.state) setState(msg.state);
+    if (msg.type === "duplex" && msg.event === "barge_in") {
+      stopPlayback();
+      setState("listening");
+    }
+    if (msg.type === "duplex" && (msg.event === "speak_start" || msg.event === "first_audio")) {
+      setState("speaking");
+    }
+    if (msg.type === "duplex" && msg.event === "eot") setState("thinking");
+    return;
+  }
+  event.data.arrayBuffer().then((buf) => {
+    const audio = decodeFrame(buf);
+    if (!audio) return;
+    setState("speaking");
+    playPcm(audio.pcm, audio.rate);
+  });
+}
+
+function dropStream() {
+  if (!stream) return;
+  stream.getTracks().forEach((t) => { try { t.stop(); } catch (e) {} });
+  stream = null;
+}
+
+function stop() {
+  gen++;
+  phase = "off";
+  if (ws) {
+    try { if (ws.readyState === 1) ws.send(JSON.stringify({ type: "stop" })); } catch (e) {}
+    try { ws.onclose = null; ws.close(); } catch (e) {}
+    ws = null;
+  }
+  dropStream();
+  frame = [];
+  carry = 0;
+  if (ctx) {
+    const closing = ctx;
+    ctx = null;
+    closing.close().catch(() => {});
+  }
+  setState("idle");
+}
+
+async function start() {
+  if (phase !== "off") return;
+  const mine = ++gen;
+  phase = "opening";
+  paintTalk("listening");
+  try {
+    ctx = new AudioContext();
+    await ctx.resume();
+    if (mine !== gen) return;
+    // Browser echo cancellation and noise suppression duck the mic while the
+    // reply plays, so the server never saw energy and barge-in did not fire.
+    // The server drops a frame that matches the mouth it just played.
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+        channelCount: 1
+      }
+    });
+    if (mine !== gen) { dropStream(); return; }
+    const src = "class M extends AudioWorkletProcessor{process(i){const c=i[0]&&i[0][0];if(c&&c.length)this.port.postMessage(c.slice(0));return true}}registerProcessor('m',M)";
+    const url = URL.createObjectURL(new Blob([src], { type: "application/javascript" }));
+    await ctx.audioWorklet.addModule(url);
+    URL.revokeObjectURL(url);
+    if (mine !== gen) { dropStream(); return; }
+    const node = new AudioWorkletNode(ctx, "m");
+    const mic = ctx.createMediaStreamSource(stream);
+    node.port.onmessage = (ev) => { if (mine === gen) pushMic(ev.data, ctx.sampleRate); };
+    ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/v1/samantha");
+    ws.binaryType = "blob";
+    let micOn = false;
+    ws.onmessage = (event) => {
+      if (mine !== gen) return;
+      if (!micOn && typeof event.data === "string") {
+        micOn = true;
+        mic.connect(node);
+        setState("listening");
+      }
+      onMessage(event);
+    };
+    ws.onopen = () => { if (ws && mine === gen) ws.send(JSON.stringify({ type: "hello" })); };
+    ws.onclose = () => { if (mine === gen) stop(); };
+    phase = "on";
+  } catch (e) {
+    if (mine === gen) stop();
+  }
+}
+
+function toggle() {
+  if (phase === "off") start();
+  else stop();
+}
+
+mark.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); toggle(); });
+talk.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); toggle(); });
+addEventListener("keydown", (e) => {
+  if (e.key !== " " && e.code !== "Space") return;
+  const tag = e.target && e.target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA") return;
+  if (e.repeat) { e.preventDefault(); return; }
+  if (tag === "BUTTON" || tag === "A" || tag === "SELECT") return;
+  e.preventDefault();
+  toggle();
+});
+</script>
+</body>
+</html>

@@ -385,6 +385,7 @@ impl HostSession {
                 "kind": "reply",
                 "turn": turn_id,
                 "text": public_text(&out.reply),
+                "source": out.answer_source(),
                 "sources": out.sources,
             }),
         ));
@@ -418,6 +419,37 @@ impl HostSession {
                 &follow_up_fields(turn_id, &follow),
             ));
         }
+    }
+
+    /// One prefix-index lookup on an ASR partial. The guess is a draft query
+    /// only and is never spoken. `draft_card` is a knowledge-card id or none.
+    pub fn on_prefix_draft(
+        &self,
+        partial: &str,
+        guess: &str,
+        p_end: f64,
+        eot_hint: bool,
+        draft_card: Option<&str>,
+    ) {
+        if self.finished.load(Ordering::SeqCst) {
+            return;
+        }
+        let at = timestamp_now();
+        let upcoming = self.turns.load(Ordering::Relaxed).saturating_add(1);
+        let p_end = if p_end.is_finite() { p_end } else { 0.0 };
+        self.log.record(event_line(
+            &at,
+            &self.session_id,
+            &serde_json::json!({
+                "kind": "prefix",
+                "turn": upcoming,
+                "partial": public_text(partial),
+                "guess": public_text(guess),
+                "p_end": (p_end * 1000.0).round() / 1000.0,
+                "eot_hint": eot_hint,
+                "draft_card": draft_card,
+            }),
+        ));
     }
 
     pub fn on_inner(&self, verb: &str, lean: &str, surprise: f32, learned: bool, slots: &[String]) {
@@ -979,6 +1011,9 @@ mod tests {
             lines.iter().filter(|line| line["kind"] == "reply").count(),
             2
         );
+        assert!(lines
+            .iter()
+            .any(|line| line["kind"] == "reply" && line["source"] == "miss"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -994,6 +1029,10 @@ mod tests {
         assert_eq!(
             lines.iter().find(|line| line["kind"] == "reply").unwrap()["text"],
             "The kettle is on the stove."
+        );
+        assert_eq!(
+            lines.iter().find(|line| line["kind"] == "reply").unwrap()["source"],
+            "card"
         );
         let _ = std::fs::remove_dir_all(&root);
     }

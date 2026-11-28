@@ -2,10 +2,13 @@
 //! with `include_str`. The branches match `Scorer::decide` and
 //! `classify_listen` in `crates/horbm-ear/src/eot.rs`.
 //!
-//! A filler or an unfinished word holds until `hold_pause_ms` (720).
-//! A strong fall or a question rise yields at `yield_pause_ms` (80).
-//! A mild fall yields at `mild_pause_ms` (160). A flat contour holds
-//! until 720. The nod slot is only a mild fall on the first quiet frame.
+//! A filler or an unfinished word holds until the sentence pause (720
+//! unless [`Scorer::set_hold_ms`] says otherwise). A strong fall or a
+//! question rise yields at `yield_pause_ms` (80). A mild fall yields at
+//! `mild_pause_ms` (160). A flat contour holds until the sentence pause.
+//! "you" at the end of a longer line ("how are you") is that line, not
+//! an unfinished word, so a rise is not thrown away. The nod slot is
+//! only a mild fall on the first quiet frame.
 
 use std::collections::VecDeque;
 
@@ -57,6 +60,9 @@ pub struct Scorer {
     tail: VecDeque<Voiced>,
     gap_ms: u32,
     listen: ListenCue,
+    /// Flat contour and a real unfinished word. 720 matches `eot.toml`.
+    /// The live server sets this to the sentence pause (500–700 ms).
+    hold_ms: u32,
 }
 
 impl Default for Scorer {
@@ -71,7 +77,21 @@ impl Scorer {
             tail: VecDeque::new(),
             gap_ms: 0,
             listen: ListenCue::None,
+            hold_ms: HOLD_PAUSE_MS,
         }
+    }
+
+    /// Sentence pause, snapped to the 80 ms frame. Clamped to 480–720.
+    pub fn set_hold_ms(&mut self, ms: u32) {
+        let snapped = (ms / 80) * 80;
+        self.hold_ms = snapped.clamp(480, HOLD_PAUSE_MS);
+    }
+
+    /// Drop the contour from the previous take.
+    pub fn reset(&mut self) {
+        self.tail.clear();
+        self.gap_ms = 0;
+        self.listen = ListenCue::None;
     }
 
     pub fn listen(&self) -> ListenCue {
@@ -112,11 +132,13 @@ impl Scorer {
             return TurnMsg::Hold;
         }
         let word = last_word(partial);
-        let holding = word.as_deref().is_some_and(holds);
-        if holding && pause_ms < HOLD_PAUSE_MS {
+        let holding = word
+            .as_deref()
+            .is_some_and(|word| holds_line(word, partial));
+        if holding && pause_ms < self.hold_ms {
             return TurnMsg::Hold;
         }
-        if holding && pause_ms >= HOLD_PAUSE_MS {
+        if holding && pause_ms >= self.hold_ms {
             return TurnMsg::Yield { question: false };
         }
         if word.is_none() || self.tail.len() < MIN_VOICED {
@@ -137,7 +159,7 @@ impl Scorer {
         if mild && pause_ms >= MILD_PAUSE_MS {
             return TurnMsg::Yield { question: false };
         }
-        if pause_ms >= HOLD_PAUSE_MS {
+        if pause_ms >= self.hold_ms {
             return TurnMsg::Yield { question: false };
         }
         TurnMsg::Hold
@@ -172,7 +194,7 @@ impl Scorer {
         let Some(word) = last_word(partial) else {
             return ListenCue::None;
         };
-        if holds(&word) {
+        if holds_line(&word, partial) {
             return ListenCue::Filler;
         }
         let Some((semis, energy_drop, pace_drop)) = self.contour() else {
@@ -206,8 +228,20 @@ fn semitones(early_hz: f32, late_hz: f32) -> f32 {
     12.0 * (late_hz / early_hz).ln() / std::f32::consts::LN_2
 }
 
-fn holds(word: &str) -> bool {
-    FILLERS.contains(&word) || UNFINISHED.contains(&word)
+fn holds_line(word: &str, partial: &str) -> bool {
+    if FILLERS.contains(&word) {
+        return true;
+    }
+    if !UNFINISHED.contains(&word) {
+        return false;
+    }
+    // "you" closes "how are you" and "where you". Holding it forced the
+    // 720 ms pause even when the pitch had already risen. A lone "you"
+    // is still unfinished.
+    if word == "you" {
+        return partial.split_whitespace().count() < 2;
+    }
+    true
 }
 
 fn last_word(partial: &str) -> Option<String> {
@@ -293,6 +327,44 @@ mod tests {
         assert_eq!(scorer.listen(), ListenCue::Filler);
         assert_eq!(
             scorer.push(quiet(720), "the kettle and"),
+            TurnMsg::Yield { question: false }
+        );
+    }
+
+    #[test]
+    fn how_are_you_is_not_an_unfinished_word() {
+        let mut scorer = Scorer::new();
+        // Rising "where you". The last word used to take the 720 ms hold.
+        for (f0, energy) in [
+            (180.0, 8_000.0),
+            (190.0, 7_000.0),
+            (210.0, 6_000.0),
+            (240.0, 5_000.0),
+        ] {
+            assert_eq!(scorer.push(voiced(f0, energy), "where you"), TurnMsg::Hold);
+        }
+        assert_eq!(
+            scorer.push(quiet(80), "where you"),
+            TurnMsg::Yield { question: true }
+        );
+        assert_eq!(scorer.push(quiet(80), "you"), TurnMsg::Hold);
+    }
+
+    #[test]
+    fn the_sentence_pause_can_move_inside_the_500_to_700_band() {
+        let mut scorer = Scorer::new();
+        scorer.set_hold_ms(640);
+        for (f0, energy) in [
+            (200.0, 8_000.0),
+            (200.0, 8_000.0),
+            (200.0, 8_000.0),
+            (200.0, 8_000.0),
+        ] {
+            scorer.push(voiced(f0, energy), "where is the kettle");
+        }
+        assert_eq!(scorer.push(quiet(560), "where is the kettle"), TurnMsg::Hold);
+        assert_eq!(
+            scorer.push(quiet(640), "where is the kettle"),
             TurnMsg::Yield { question: false }
         );
     }

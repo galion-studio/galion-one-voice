@@ -9,8 +9,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use samantha_local_server::{
-    knowledge_dir, live_factory_with, serve_until_ctrl_c, session_ttl_from_env, HostConfig,
-    HostSession, RefState,
+    duplex_factory, knowledge_dir, live_factory_with, load_prefix, load_replies, optional,
+    serve_until_ctrl_c, session_ttl_from_env, HostConfig, HostSession, RefState,
 };
 
 fn main() -> ExitCode {
@@ -30,24 +30,38 @@ fn real_main() -> Result<(), String> {
     let mut ui = samantha_local_server::env_alias::read("GALION_VOICE_UI", "GALION_SAMANTHA_UI")
         .unwrap_or_else(|| "ui".into());
     let mut cli_dev = false;
+    let mut half_duplex = false;
+    let mut mouth = std::env::var("GALION_DUPLEX_MOUTH").unwrap_or_else(|_| "piper".into());
+    let mut addr_set = false;
+    let mut port: Option<u16> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => {
                 println!(
-                    "samantha-local [--addr 127.0.0.1:7881] [--ui DIR] [--profile dev]\n\
+                    "samantha-local [--port 7881] [--addr 127.0.0.1:7881] [--ui DIR]\n\
+                     [--mouth piper|matcha|stub] [--half-duplex] [--profile dev]\n\
+                     Default is the duplex mic loop on 127.0.0.1:7881. --half-duplex\n\
+                     is the previous half-duplex path. --port sets 127.0.0.1:PORT.\n\
                      Binds 127.0.0.1 or ::1. GALION_VOICE_WS overrides the default when --addr is absent.\n\
                      GALION_SAMANTHA_WS is a deprecated alias and logs one warning.\n\
+                     Duplex reads GALION_HORBM_KNOWLEDGE, GALION_VOSK_MODEL, and HORBM_DATA.\n\
+                     GALION_VOSK_MODEL stays the small model unless you point it at another directory.\n\
+                     An unset model is picked up from weights/asr or horbm-poc/data/asr when that directory is complete.\n\
+                     GALION_EOT_SILENCE_MS is the sentence pause (default 640, clamped to 480-720).\n\
+                     GALION_PREFIX_INDEX is optional. Unset, a prefix.fst already on disk is loaded.\n\
+                     GALION_CONVO_REPLIES is ignored. replies.fst and replies.pack are not loaded and are not spoken.\n\
+                     A missing prefix file stays off. GET /health lists every optional part with on/off and why.\n\
+                     The duplex mouth is Piper unless --mouth or GALION_DUPLEX_MOUTH says otherwise.\n\
+                     This binary is built with rustc 1.100.1.\n\
                      GALION_HORBM_PROFILE=dev or --profile dev loads dev.env. Learn and remember\n\
                      then default to grant unless the operator set a value. Outside that profile\n\
                      both stay off unless the operator sets grant.\n\
                      GALION_VOICE_REF is reported as set, missing, or unset.\n\
                      GALION_SAMANTHA_REF is a deprecated alias and logs one warning.\n\
-                     Turns run through horbm-voice. brain=horbm and mouth_device=cpu unless cuda is explicit.\n\
-                     The CPU mouth is Piper LJ Speech only when this binary was built with --features piper.\n\
-                     Otherwise the CPU mouth is an in-process tone. GALION_MOUTH=native speaks the turn\n\
-                     text on this socket and returns no PCM. The s711 mouth reads the wav only when\n\
-                     GALION_VOICE_WEIGHTS is a local directory and GALION_VOICE_DEVICE=cuda.\n\
+                     Half-duplex turns run through horbm-voice. brain=horbm and mouth_device=cpu unless cuda is explicit.\n\
+                     The half-duplex CPU mouth is Piper LJ Speech only when this binary was built with --features piper.\n\
+                     GALION_MOUTH=native speaks the turn text on this socket and returns no PCM.\n\
                      GALION_SAMANTHA_WEIGHTS and GALION_SAMANTHA_DEVICE are deprecated aliases."
                 );
                 return Ok(());
@@ -56,12 +70,29 @@ fn real_main() -> Result<(), String> {
                 addr_s = args
                     .next()
                     .ok_or_else(|| "--addr needs 127.0.0.1:PORT or [::1]:PORT".to_string())?;
+                addr_set = true;
+            }
+            "--port" => {
+                let raw = args
+                    .next()
+                    .ok_or_else(|| "--port needs a number".to_string())?;
+                port = Some(
+                    raw.parse::<u16>()
+                        .map_err(|_| format!("--port needs a number, got {raw}"))?,
+                );
             }
             "--ui" => {
                 ui = args
                     .next()
                     .ok_or_else(|| "--ui needs a directory".to_string())?;
             }
+            "--mouth" => {
+                mouth = args
+                    .next()
+                    .ok_or_else(|| "--mouth needs piper, matcha, or stub".to_string())?;
+            }
+            "--half-duplex" => half_duplex = true,
+            "--duplex" => half_duplex = false,
             "--profile" => {
                 let name = args
                     .next()
@@ -73,6 +104,12 @@ fn real_main() -> Result<(), String> {
             }
             other => return Err(format!("unknown argument {other} (try --help)")),
         }
+    }
+    if port.is_some() && addr_set {
+        return Err("--port and --addr together are ambiguous".into());
+    }
+    if let Some(port) = port {
+        addr_s = format!("127.0.0.1:{port}");
     }
     let addr: SocketAddr = addr_s
         .parse()
@@ -88,7 +125,55 @@ fn real_main() -> Result<(), String> {
     let config = HostConfig::resolve_process(cli_dev)?;
     let host = HostSession::boot(config, knowledge_dir())?;
     eprintln!("{}", host.startup_line());
-    let factory = live_factory_with(Arc::clone(&host));
+    // The reply pack is not a mouth, even when the files are already on disk.
+    let replies = load_replies();
+    let convo_count = 0;
+    let duplex = !half_duplex;
+    let (factory, prefix_gate) = if duplex {
+        let kind = horbm_duplex_poc::parse_mouth(&mouth)?;
+        if kind == horbm_duplex_poc::MouthKind::Chimera {
+            return Err("duplex mouth is piper or matcha".into());
+        }
+        let prefix = load_prefix();
+        eprintln!(
+            "duplex: on mouth={} prefix={} convo={}",
+            kind.name(),
+            prefix.gate.state,
+            replies.gate.state
+        );
+        (
+            duplex_factory(Arc::clone(&host), kind, prefix.value),
+            prefix.gate,
+        )
+    } else {
+        eprintln!("duplex: off (half-duplex) convo={}", replies.gate.state);
+        let gate = optional::Gate {
+            state: "off",
+            reason: "half-duplex does not load the prefix index".into(),
+            path: None,
+        };
+        (live_factory_with(Arc::clone(&host)), gate)
+    };
+    let cfg = host.config();
+    let voice_ref = RefState::from_env();
+    let parts = optional::report(&optional::Facts {
+        duplex,
+        mouth: &mouth,
+        prefix: &prefix_gate,
+        replies: &replies.gate,
+        replies_count: convo_count,
+        vosk: &optional::find_vosk(),
+        vosk_lib: &optional::find_vosk_lib(),
+        learn_on: cfg.learn.granted,
+        learn_why: &cfg.learn.source,
+        remember_on: cfg.remember.granted,
+        remember_why: &cfg.remember.source,
+        dev: cfg.dev,
+        require_session,
+        eot_ms: optional::sentence_pause_ms(),
+        voice_ref: voice_ref.as_str(),
+        native_mouth: optional::native_mouth_selected(),
+    });
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -98,10 +183,13 @@ fn real_main() -> Result<(), String> {
             addr,
             ui_dir,
             factory,
-            RefState::from_env(),
+            voice_ref,
             require_session,
             session_ttl_from_env(),
             host,
+            duplex,
+            parts,
+            convo_count,
         ))
         .map_err(|e| e.to_string())
 }
