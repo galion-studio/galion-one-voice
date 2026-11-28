@@ -420,6 +420,37 @@ impl HostSession {
         }
     }
 
+    /// One prefix-index lookup on an ASR partial. The guess is a draft query
+    /// only and is never spoken. `draft_card` is a knowledge-card id or none.
+    pub fn on_prefix_draft(
+        &self,
+        partial: &str,
+        guess: &str,
+        p_end: f64,
+        eot_hint: bool,
+        draft_card: Option<&str>,
+    ) {
+        if self.finished.load(Ordering::SeqCst) {
+            return;
+        }
+        let at = timestamp_now();
+        let upcoming = self.turns.load(Ordering::Relaxed).saturating_add(1);
+        let p_end = if p_end.is_finite() { p_end } else { 0.0 };
+        self.log.record(event_line(
+            &at,
+            &self.session_id,
+            &serde_json::json!({
+                "kind": "prefix",
+                "turn": upcoming,
+                "partial": public_text(partial),
+                "guess": public_text(guess),
+                "p_end": (p_end * 1000.0).round() / 1000.0,
+                "eot_hint": eot_hint,
+                "draft_card": draft_card,
+            }),
+        ));
+    }
+
     pub fn on_inner(&self, verb: &str, lean: &str, surprise: f32, learned: bool, slots: &[String]) {
         if self.finished.load(Ordering::SeqCst) {
             return;

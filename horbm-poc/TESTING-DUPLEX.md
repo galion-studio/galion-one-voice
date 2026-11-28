@@ -1,0 +1,84 @@
+# Duplex on 7881
+
+`samantha-local` listens on `127.0.0.1:7881` and runs the duplex loop.
+`--half-duplex` is the previous path. Nothing else is bound, and nothing
+listens until this process starts. The laptop does the swap. Do not start
+a second copy on 7881 while one is already running.
+
+The mouth is Piper unless `GALION_DUPLEX_MOUTH` or `--mouth` is `matcha`
+or `stub`. The brain is `HorbmMind::turn_heard`. A miss is exactly
+`I don't know.` The prefix index is optional. Its next-word text is a
+draft query for the knowledge cards and is never spoken.
+
+Build this binary with rustc 1.100.1. The duplex crate pulls CHIMERA,
+which is edition 2024. rustc 1.85 cannot compile it.
+
+## Fetch
+
+Weights and the prefix index stay outside git.
+
+```sh
+export RUSTUP_HOME=/opt/galion/rustup
+export PATH="$RUSTUP_HOME/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin:$PATH"
+cd /mnt/g/galion/work
+export HORBM_DATA=/mnt/g/galion/work/horbm-poc/data
+sh horbm-poc/m1-mouth/scripts/fetch-voice.sh
+# matcha only if you pass --mouth matcha:
+# sh horbm-poc/m1-mouth/scripts/fetch-matcha.sh
+```
+
+`GALION_VOSK_MODEL` is the Vosk small-en directory already on the laptop
+(`am/final.mdl` and `conf/model.conf`). `GALION_PREFIX_INDEX` is
+`/mnt/g/galion/work/horbm-prefix/index/prefix.fst` when that file is
+present. If it is missing, the server logs `prefix-index: off` and
+still runs.
+
+## Run
+
+```sh
+export RUSTUP_HOME=/opt/galion/rustup
+export PATH="$RUSTUP_HOME/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin:$PATH"
+export GALION_HORBM_KNOWLEDGE=/mnt/g/galion/horbm/knowledge
+export GALION_VOSK_MODEL=/path/to/vosk-model-small-en-us-0.15
+export GALION_PREFIX_INDEX=/mnt/g/galion/work/horbm-prefix/index/prefix.fst
+export HORBM_DATA=/mnt/g/galion/work/horbm-poc/data
+cd /mnt/g/galion/work
+sh horbm-poc/scripts/run-duplex.sh
+```
+
+`run-duplex.sh` takes a port argument. The default is 7881.
+`sh horbm-poc/scripts/run-duplex.sh 7881 --half-duplex` is the old path.
+Exit 0 means the process was stopped with Ctrl-C. Exit 1 means the
+toolchain, an env var, or the build failed, or the server returned an error.
+
+## Smoke, before the mic
+
+Use a local 16-bit WAV. The script does not commit it. It prints
+`first_audio_ms`, `gap_ms`, and `barge_ms`. A missing event is
+`not measured`. Those three values are the duplex log, not a new timer.
+
+```sh
+python3 horbm-poc/scripts/smoke-duplex.py /path/to/utterance.wav --port 7881
+python3 horbm-poc/scripts/smoke-duplex.py /path/to/utterance.wav --port 7881 --barge /path/to/barge.wav
+```
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| 0 | The socket took the wav and the three fields were printed. |
+| 1 | Could not connect, or the websocket handshake failed. |
+| 2 | The wav could not be read. |
+| 3 | `--barge` was set and no `barge_in` event arrived. |
+
+Pass bar, read from that printout: `first_audio_ms` < 200, `gap_ms` < 300,
+`barge_ms` ≤ 160. RTF and chunk p95 are not measured by this script.
+
+## Mic
+
+Open `http://127.0.0.1:7881/` in the Windows browser. Allow the mic.
+Tap the dot.
+
+1. Say "the kettle is on the hob". The dot goes listening, then thinking, then speaking.
+2. Ask something the cards do not cover. The reply is exactly `I don't know.`
+3. Talk over the reply. The dot returns to listening and the audio stops. The server cancel is the `barge_in` event, `stop_ms` ≤ 160.

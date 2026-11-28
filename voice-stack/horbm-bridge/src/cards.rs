@@ -435,6 +435,25 @@ impl CardEngine {
         &self.knowledge_dir
     }
 
+    /// Read-only draft lookup used to warm the card index from an early
+    /// guess. Returns the id of the card that would match `text`, never its
+    /// text. It changes no state and never produces a reply.
+    pub fn draft_card_id(&self, text: &str) -> Option<String> {
+        card_match(&self.loaded, text).map(|hit| hit.id)
+    }
+
+    /// Speakable knowledge-card line for that same lookup. Read only.
+    /// The duplex mouth may prerender it. Dialogue text is not a result.
+    /// The spoken reply is still [`Self::turn_with_ear`].
+    pub fn draft_line(&self, text: &str) -> Option<(String, String)> {
+        let hit = card_match(&self.loaded, text)?;
+        let line = speakable_line(&hit.gist)?;
+        if line.trim().is_empty() {
+            return None;
+        }
+        Some((hit.id, line))
+    }
+
     pub fn mood_meta(&self) -> horbm::MoodMeta {
         self.brain.mood_meta()
     }

@@ -186,6 +186,18 @@ impl HorbmMind {
         self.engine.knowledge_dir()
     }
 
+    /// Draft card id for an early guess. Read only: no turn, no mood, no
+    /// diary, no log, and no text. The reply still comes from [`Self::turn_heard`].
+    pub fn draft_card_id(&self, guess: &str) -> Option<String> {
+        self.engine.draft_card_id(guess)
+    }
+
+    /// Knowledge-card line for a duplex prerender. Read only. `None` on a miss.
+    /// The text is the card, never a dialogue completion.
+    pub fn draft_line(&self, guess: &str) -> Option<(String, String)> {
+        self.engine.draft_line(guess)
+    }
+
     /// Newest gap whose `heard` equals `heard` trimmed, at most once.
     ///
     /// The queue is [`horbm::Brain::gaps`]. A second call returns [`None`]
@@ -351,6 +363,29 @@ impl ReplyEngine for HorbmMind {
 mod tests {
     use super::*;
     use galion_sam_horbm::UNKNOWN_REPLY as BRIDGE_UNKNOWN;
+
+    #[test]
+    fn draft_card_id_is_read_only_and_never_changes_the_reply() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("knowledge");
+        let mut plain = HorbmMind::open(&dir);
+        let mut probed = HorbmMind::open(&dir);
+        assert_eq!(
+            probed.draft_card_id("where is the kettle").as_deref(),
+            Some("kettle")
+        );
+        let line = probed.draft_line("where is the kettle").unwrap();
+        assert_eq!(line.0, "kettle");
+        assert_eq!(line.1, "The kettle is on the stove.");
+        assert_eq!(probed.draft_card_id("who won the match"), None);
+        assert_eq!(probed.draft_line("who won the match"), None);
+        for line in ["where is the kettle", "who won the match"] {
+            let a = plain.turn(line).unwrap();
+            let b = probed.turn(line).unwrap();
+            assert_eq!(a.reply, b.reply);
+            assert_eq!(a.sources, b.sources);
+        }
+        assert_eq!(probed.turn("who won the match").unwrap().reply, "I don't know.");
+    }
 
     #[test]
     fn shipped_card_answers_and_a_miss_does_not_guess() {

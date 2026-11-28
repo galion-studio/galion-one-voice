@@ -1,0 +1,6 @@
+/target
+/.cargo-home
+/index/
+/extract/
+*.fst
+holdout.jsonl

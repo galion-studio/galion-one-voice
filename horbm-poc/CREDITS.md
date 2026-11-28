@@ -6,6 +6,8 @@ Licenses below are the ones the package metadata and the upstream license files 
 
 `s1-chimera`, `s2-speak`, and `horbm-duplex-poc` are MIT. No weights.
 
+The 7881 duplex server also reads `voice-stack/horbm-prefix` (MIT). That crate's map is the `fst` crate by Andrew Gallant (BurntSushi), MIT OR Unlicense, permissive, no weights. The built index is not compiled in and is not committed. See `voice-stack/horbm-prefix/CREDITS.md`.
+
 ## Direct dependencies
 
 | Package | Version | Code license | Weights | Grant |

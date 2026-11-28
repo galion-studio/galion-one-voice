@@ -9,8 +9,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use samantha_local_server::{
-    knowledge_dir, live_factory_with, serve_until_ctrl_c, session_ttl_from_env, HostConfig,
-    HostSession, RefState,
+    duplex_factory, knowledge_dir, live_factory_with, load_prefix, serve_until_ctrl_c,
+    session_ttl_from_env, HostConfig, HostSession, RefState,
 };
 
 fn main() -> ExitCode {
@@ -30,24 +30,33 @@ fn real_main() -> Result<(), String> {
     let mut ui = samantha_local_server::env_alias::read("GALION_VOICE_UI", "GALION_SAMANTHA_UI")
         .unwrap_or_else(|| "ui".into());
     let mut cli_dev = false;
+    let mut half_duplex = false;
+    let mut mouth = std::env::var("GALION_DUPLEX_MOUTH").unwrap_or_else(|_| "piper".into());
+    let mut addr_set = false;
+    let mut port: Option<u16> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => {
                 println!(
-                    "samantha-local [--addr 127.0.0.1:7881] [--ui DIR] [--profile dev]\n\
+                    "samantha-local [--port 7881] [--addr 127.0.0.1:7881] [--ui DIR]\n\
+                     [--mouth piper|matcha|stub] [--half-duplex] [--profile dev]\n\
+                     Default is the duplex mic loop on 127.0.0.1:7881. --half-duplex\n\
+                     is the previous half-duplex path. --port sets 127.0.0.1:PORT.\n\
                      Binds 127.0.0.1 or ::1. GALION_VOICE_WS overrides the default when --addr is absent.\n\
                      GALION_SAMANTHA_WS is a deprecated alias and logs one warning.\n\
+                     Duplex reads GALION_HORBM_KNOWLEDGE, GALION_VOSK_MODEL, and HORBM_DATA.\n\
+                     GALION_PREFIX_INDEX is optional. A missing index stays off.\n\
+                     The duplex mouth is Piper unless --mouth or GALION_DUPLEX_MOUTH says otherwise.\n\
+                     This binary is built with rustc 1.100.1.\n\
                      GALION_HORBM_PROFILE=dev or --profile dev loads dev.env. Learn and remember\n\
                      then default to grant unless the operator set a value. Outside that profile\n\
                      both stay off unless the operator sets grant.\n\
                      GALION_VOICE_REF is reported as set, missing, or unset.\n\
                      GALION_SAMANTHA_REF is a deprecated alias and logs one warning.\n\
-                     Turns run through horbm-voice. brain=horbm and mouth_device=cpu unless cuda is explicit.\n\
-                     The CPU mouth is Piper LJ Speech only when this binary was built with --features piper.\n\
-                     Otherwise the CPU mouth is an in-process tone. GALION_MOUTH=native speaks the turn\n\
-                     text on this socket and returns no PCM. The s711 mouth reads the wav only when\n\
-                     GALION_VOICE_WEIGHTS is a local directory and GALION_VOICE_DEVICE=cuda.\n\
+                     Half-duplex turns run through horbm-voice. brain=horbm and mouth_device=cpu unless cuda is explicit.\n\
+                     The half-duplex CPU mouth is Piper LJ Speech only when this binary was built with --features piper.\n\
+                     GALION_MOUTH=native speaks the turn text on this socket and returns no PCM.\n\
                      GALION_SAMANTHA_WEIGHTS and GALION_SAMANTHA_DEVICE are deprecated aliases."
                 );
                 return Ok(());
@@ -56,12 +65,27 @@ fn real_main() -> Result<(), String> {
                 addr_s = args
                     .next()
                     .ok_or_else(|| "--addr needs 127.0.0.1:PORT or [::1]:PORT".to_string())?;
+                addr_set = true;
+            }
+            "--port" => {
+                let raw = args.next().ok_or_else(|| "--port needs a number".to_string())?;
+                port = Some(
+                    raw.parse::<u16>()
+                        .map_err(|_| format!("--port needs a number, got {raw}"))?,
+                );
             }
             "--ui" => {
                 ui = args
                     .next()
                     .ok_or_else(|| "--ui needs a directory".to_string())?;
             }
+            "--mouth" => {
+                mouth = args
+                    .next()
+                    .ok_or_else(|| "--mouth needs piper, matcha, or stub".to_string())?;
+            }
+            "--half-duplex" => half_duplex = true,
+            "--duplex" => half_duplex = false,
             "--profile" => {
                 let name = args
                     .next()
@@ -73,6 +97,12 @@ fn real_main() -> Result<(), String> {
             }
             other => return Err(format!("unknown argument {other} (try --help)")),
         }
+    }
+    if port.is_some() && addr_set {
+        return Err("--port and --addr together are ambiguous".into());
+    }
+    if let Some(port) = port {
+        addr_s = format!("127.0.0.1:{port}");
     }
     let addr: SocketAddr = addr_s
         .parse()
@@ -88,7 +118,23 @@ fn real_main() -> Result<(), String> {
     let config = HostConfig::resolve_process(cli_dev)?;
     let host = HostSession::boot(config, knowledge_dir())?;
     eprintln!("{}", host.startup_line());
-    let factory = live_factory_with(Arc::clone(&host));
+    let duplex = !half_duplex;
+    let factory = if duplex {
+        let kind = horbm_duplex_poc::parse_mouth(&mouth)?;
+        if kind == horbm_duplex_poc::MouthKind::Chimera {
+            return Err("duplex mouth is piper or matcha".into());
+        }
+        let prefix = load_prefix();
+        eprintln!(
+            "duplex: on mouth={} prefix={}",
+            kind.name(),
+            if prefix.is_some() { "on" } else { "off" }
+        );
+        duplex_factory(Arc::clone(&host), kind, prefix)
+    } else {
+        eprintln!("duplex: off (half-duplex)");
+        live_factory_with(Arc::clone(&host))
+    };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -102,6 +148,7 @@ fn real_main() -> Result<(), String> {
             require_session,
             session_ttl_from_env(),
             host,
+            duplex,
         ))
         .map_err(|e| e.to_string())
 }

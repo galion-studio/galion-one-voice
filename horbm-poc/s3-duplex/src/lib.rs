@@ -25,7 +25,9 @@ mod vosk;
 mod wav;
 
 pub use chimera_mouth::ChimeraSpeak;
-pub use duplex::{gap_ms, Duplex, Event, FrameOut, SpeechCut};
+pub use duplex::{
+    gap_ms, AnswerLine, DraftCard, Duplex, Event, FrameOut, PrefixHint, SpeechCut,
+};
 pub use measure::{measure, measure_with, Report};
 pub use mouth::{ChunkKind, Mouth, MouthChunk, SpeakChunk, StubMouth};
 pub use partials::{Partials, ScriptedPartials};
@@ -34,6 +36,7 @@ pub use prosody::Ear;
 pub use select::{open_mouth, parse_mouth, MouthKind};
 pub use vosk::VoskPartials;
 pub use wav::{read_wav, write_wav, WavError};
+pub use m2_expressive::{resample_16_to_24, resample_24_to_16};
 
 /// Locked frame. `galion-conductor` `clock.rs` and `horbm-duplex` (`FRAME_MS`).
 pub const FRAME_MS: u32 = 80;

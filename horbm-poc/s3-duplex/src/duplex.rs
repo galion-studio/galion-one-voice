@@ -27,6 +27,46 @@ pub enum SpeechCut {
     Clause,
 }
 
+/// What the conversational prefix index said about one partial.
+///
+/// `guess` is a draft query for the knowledge cards. It is never spoken.
+#[derive(Clone, Debug)]
+pub struct PrefixHint {
+    pub known: bool,
+    pub p_end: f64,
+    /// The caller wants the next quiet frame to yield.
+    pub yield_early: bool,
+    pub guess: String,
+}
+
+impl PrefixHint {
+    pub fn none() -> Self {
+        Self {
+            known: false,
+            p_end: 0.0,
+            yield_early: false,
+            guess: String::new(),
+        }
+    }
+}
+
+/// A knowledge-card line the mouth may prerender. Not dialogue text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DraftCard {
+    pub id: String,
+    pub text: String,
+    pub atomic: bool,
+}
+
+/// The line the real brain wants spoken. `speak` false leaves the mouth quiet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnswerLine {
+    pub id: String,
+    pub text: String,
+    pub atomic: bool,
+    pub speak: bool,
+}
+
 fn is_backchannel(text: &str) -> bool {
     crate::backchannel::is_listed_backchannel(text)
 }
@@ -213,6 +253,10 @@ pub struct Duplex<M, P> {
     finish: bool,
     cut: SpeechCut,
     audio_logged: bool,
+    prefix: Option<Box<dyn FnMut(&str) -> PrefixHint + Send>>,
+    drafter: Option<Box<dyn FnMut(&str) -> Option<DraftCard> + Send>>,
+    answerer: Option<Box<dyn FnMut(&str, bool) -> AnswerLine + Send>>,
+    prefix_hint: PrefixHint,
     log: Vec<Event>,
 }
 
@@ -239,8 +283,50 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
             finish: false,
             cut: SpeechCut::Words2,
             audio_logged: false,
+            prefix: None,
+            drafter: None,
+            answerer: None,
+            prefix_hint: PrefixHint::none(),
             log: Vec::new(),
         }
+    }
+
+    /// Conversational prefix index. Called on every non-empty partial.
+    /// The returned guess is not spoken.
+    pub fn set_prefix<F>(&mut self, prefix: F)
+    where
+        F: FnMut(&str) -> PrefixHint + Send + 'static,
+    {
+        self.prefix = Some(Box::new(prefix));
+    }
+
+    /// Knowledge-card draft for the prefix guess, or for the partial when
+    /// the guess is empty. `None` does not prerender.
+    pub fn set_drafter<F>(&mut self, drafter: F)
+    where
+        F: FnMut(&str) -> Option<DraftCard> + Send + 'static,
+    {
+        self.drafter = Some(Box::new(drafter));
+    }
+
+    /// End-of-turn line. When set, this replaces the in-memory card confirm.
+    /// The spoken text is whatever the closure returns.
+    pub fn set_answerer<F>(&mut self, answerer: F)
+    where
+        F: FnMut(&str, bool) -> AnswerLine + Send + 'static,
+    {
+        self.answerer = Some(Box::new(answerer));
+    }
+
+    /// Drop the mouth and return to listening. Used when the socket stops.
+    pub fn halt(&mut self) {
+        self.stop_mouth();
+        self.floor = Floor::Listen;
+        self.prerender = None;
+        self.guess_id = None;
+        self.silence_next = false;
+        self.onset_ms = None;
+        self.overlap_ms = 0;
     }
 
     /// Matcha and Piper pass [`SpeechCut::Clause`]. CHIMERA and the stub
@@ -360,7 +446,17 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
                 });
             }
         }
-        let turn = self.scorer.push(cue, &partial);
+        if let Some(prefix) = &mut self.prefix {
+            self.prefix_hint = if partial.trim().is_empty() {
+                PrefixHint::none()
+            } else {
+                prefix(&partial)
+            };
+        }
+        let mut turn = self.scorer.push(cue, &partial);
+        if self.early_yield(&partial, cue.voiced, turn) {
+            turn = TurnMsg::Yield { question: false };
+        }
         let listen = self.scorer.listen();
         if cue.voiced {
             self.last_voiced_ms = Some(t_ms);
@@ -450,15 +546,40 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         }
     }
 
+    fn early_yield(&self, partial: &str, voiced: bool, turn: TurnMsg) -> bool {
+        if voiced || !matches!(turn, TurnMsg::Hold) || !matches!(self.floor, Floor::Listen) {
+            return false;
+        }
+        if partial.trim().is_empty() {
+            return false;
+        }
+        self.prefix_hint.known && self.prefix_hint.yield_early
+    }
+
+    fn draft_for(&mut self, partial: &str) -> Option<DraftCard> {
+        let query = if self.prefix_hint.guess.is_empty() {
+            partial.to_string()
+        } else {
+            self.prefix_hint.guess.clone()
+        };
+        if let Some(drafter) = self.drafter.as_mut() {
+            return drafter(&query);
+        }
+        self.cards.guess(&query).map(|card| DraftCard {
+            id: card.id.clone(),
+            text: card.gist.clone(),
+            atomic: card.atomic,
+        })
+    }
+
     fn guess_while_listening(&mut self, t_ms: u64, partial: &str) {
         if partial.trim().is_empty() {
             return;
         }
-        let guessed = self
-            .cards
-            .guess(partial)
-            .map(|card| (card.id.clone(), card.gist.clone(), card.atomic));
-        let guessed = guessed.map(|(id, gist, atomic)| (id, self.cut_line(&gist, atomic).0));
+        let guessed = self.draft_for(partial).map(|card| {
+            let first = self.cut_line(&card.text, card.atomic).0;
+            (card.id, first)
+        });
         match guessed {
             Some((id, first)) => {
                 if self.guess_id.as_deref() == Some(id.as_str()) {
@@ -550,10 +671,30 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
             text: partial.to_string(),
             question,
         });
-        let confirmed = self.cards.confirm(partial);
-        let (id, gist, atomic) = match confirmed {
-            Some(card) => (card.id.clone(), card.gist.clone(), card.atomic),
-            None => (String::new(), MISS.to_string(), true),
+        let answered = if let Some(answerer) = self.answerer.as_mut() {
+            Some(answerer(partial, question))
+        } else {
+            None
+        };
+        let (id, gist, atomic) = if let Some(line) = answered {
+            if !line.speak {
+                self.answered = partial.to_string();
+                self.prerender = None;
+                self.guess_id = None;
+                return;
+            }
+            let text = if line.text.trim().is_empty() {
+                MISS.to_string()
+            } else {
+                line.text
+            };
+            let atomic = line.atomic || text == MISS;
+            (line.id, text, atomic)
+        } else {
+            match self.cards.confirm(partial) {
+                Some(card) => (card.id.clone(), card.gist.clone(), card.atomic),
+                None => (String::new(), MISS.to_string(), true),
+            }
         };
         let (first, rest) = self.cut_line(&gist, atomic);
         let stored = self.prerender.take();
@@ -824,5 +965,57 @@ mod tests {
             .iter()
             .any(|event| matches!(event, Event::SpeakStart { text, .. } if text == "The kettle")));
         assert!(duplex.reply_settled());
+    }
+
+    #[test]
+    fn an_early_prefix_yield_speaks_the_card_and_not_the_guess() {
+        let mut pcm = Vec::new();
+        let mut phase = 0.0f32;
+        let mut voiced = [0i16; FRAME_SAMPLES];
+        fill_tone(&mut voiced, 180.0, 8_000, &mut phase);
+        pcm.push(voiced);
+        pcm.push([0i16; FRAME_SAMPLES]);
+        let mut duplex = Duplex::new(
+            StubMouth::new(),
+            ScriptedPartials::new(vec![(0, "where is the kettle".into())]),
+            PrefixIndex::build(Vec::new()),
+        );
+        duplex.set_prefix(|partial| PrefixHint {
+            known: true,
+            p_end: 0.8,
+            yield_early: true,
+            guess: format!("{partial} please visit"),
+        });
+        duplex.set_drafter(|query| {
+            if query.contains("kettle") {
+                Some(DraftCard {
+                    id: "kettle".into(),
+                    text: "The kettle is on the stove.".into(),
+                    atomic: false,
+                })
+            } else {
+                None
+            }
+        });
+        duplex.set_answerer(|_heard, _question| AnswerLine {
+            id: "kettle".into(),
+            text: "The kettle is on the stove.".into(),
+            atomic: false,
+            speak: true,
+        });
+        for frame in &pcm {
+            duplex.tick(frame).unwrap();
+        }
+        let spoken: Vec<_> = duplex
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                Event::SpeakStart { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(spoken, vec!["The kettle"]);
+        let blob = duplex.jsonl();
+        assert!(!blob.contains("please visit"));
     }
 }

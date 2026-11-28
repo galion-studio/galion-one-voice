@@ -108,6 +108,8 @@ pub struct AppState {
     pub ui: PathBuf,
     pub http_pipe: Arc<Mutex<Box<dyn crate::pipeline::Pipeline>>>,
     pub stage: crate::voice_http::SharedStage,
+    /// When set, `/` is the duplex mic page.
+    pub duplex_home: bool,
 }
 
 #[derive(Clone)]
@@ -227,6 +229,7 @@ pub async fn start(
         require_session,
         ttl,
         None,
+        false,
     )
     .await
 }
@@ -239,6 +242,7 @@ pub(crate) async fn start_bound(
     require_session: bool,
     ttl: Duration,
     host: Option<Arc<crate::host::HostSession>>,
+    duplex_home: bool,
 ) -> Result<Running, ServeError> {
     let (listener, bound) = bind_listener(addr).await?;
     let state = app_state(
@@ -248,6 +252,7 @@ pub(crate) async fn start_bound(
         require_session,
         ttl,
         ui_dir.clone(),
+        duplex_home,
     );
     let app = router(state, ui_dir);
     let stop = Arc::new(Notify::new());
@@ -276,6 +281,7 @@ pub async fn serve_until_ctrl_c(
     require_session: bool,
     ttl: Duration,
     host: Arc<crate::host::HostSession>,
+    duplex_home: bool,
 ) -> Result<(), ServeError> {
     let running = start_bound(
         addr,
@@ -285,6 +291,7 @@ pub async fn serve_until_ctrl_c(
         require_session,
         ttl,
         Some(Arc::clone(&host)),
+        duplex_home,
     )
     .await?;
     eprintln!(
@@ -349,6 +356,7 @@ fn app_state(
     require_session: bool,
     ttl: Duration,
     ui: PathBuf,
+    duplex_home: bool,
 ) -> AppState {
     let http_pipe = Arc::new(Mutex::new((factory)()));
     AppState {
@@ -361,6 +369,7 @@ fn app_state(
         ui,
         http_pipe,
         stage: crate::voice_http::new_stage(),
+        duplex_home,
     }
 }
 
@@ -371,6 +380,7 @@ fn router(state: AppState, ui_dir: PathBuf) -> Router {
         .route("/session", post(open_session))
         .route(WS_PATH, get(stream))
         .route("/", get(one_page))
+        .route("/duplex", get(duplex_page))
         .route("/one", get(one_page))
         .route("/one/", get(one_page))
         .route("/dot", get(dot_redirect))
@@ -385,7 +395,16 @@ fn router(state: AppState, ui_dir: PathBuf) -> Router {
 }
 
 async fn one_page(State(app): State<AppState>) -> Response {
-    crate::voice_http::html_file(&app.ui.join("index.html"))
+    let name = if app.duplex_home {
+        "duplex.html"
+    } else {
+        "index.html"
+    };
+    crate::voice_http::html_file(&app.ui.join(name))
+}
+
+async fn duplex_page(State(app): State<AppState>) -> Response {
+    crate::voice_http::html_file(&app.ui.join("duplex.html"))
 }
 
 async fn dot_page(State(app): State<AppState>) -> Response {
@@ -802,15 +821,25 @@ async fn emit_turn(
     tx: &mpsc::Sender<Down>,
     pace: &mut Pace,
 ) -> bool {
-    let streamed = product.feed.is_some();
-    let buffered = !product.pcm.is_empty();
-    if streamed || buffered {
+    if product.cut {
         pace.pending.clear();
         pace.deadline = None;
         pace.speaking = false;
         pace.captioned = false;
         pace.last_sent = None;
         pace.feed = None;
+    }
+    let streamed = product.feed.is_some();
+    let buffered = !product.pcm.is_empty();
+    if (streamed || buffered) && !product.append {
+        pace.pending.clear();
+        pace.deadline = None;
+        pace.speaking = false;
+        pace.captioned = false;
+        pace.last_sent = None;
+        pace.feed = None;
+        pace.rate = product.rate;
+    } else if buffered {
         pace.rate = product.rate;
     }
     for event in product.events.drain(..) {
@@ -829,6 +858,9 @@ async fn emit_turn(
         if !accept_slice(tx, pace, &slice).await {
             return false;
         }
+    }
+    if product.append {
+        return true;
     }
     if pace.pending.is_empty() && pace.feed.is_none() {
         pace.speaking = false;

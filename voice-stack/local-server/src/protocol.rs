@@ -193,6 +193,7 @@ pub fn dot_json(state: &str, level: f32) -> String {
     let state = match state {
         "listening" => "listening",
         "speaking" => "speaking",
+        "thinking" => "thinking",
         _ => "idle",
     };
     let level = if level.is_finite() {
