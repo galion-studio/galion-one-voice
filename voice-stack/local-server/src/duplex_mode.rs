@@ -69,6 +69,9 @@ impl Note {
 
 enum Kind {
     Audio { pcm: Vec<i16>, rate: u32 },
+    /// One finished HTTP take. The shared recognizer must not keep the last line.
+    BeginTake,
+    EndTake,
     Stop,
 }
 
@@ -216,6 +219,46 @@ impl DuplexPipeline {
         }
     }
 
+    /// One posted wav. Silence after the samples closes a sentence that
+    /// ended on a voiced frame. 36 × 20 ms is 720 ms, one frame past the
+    /// 640 ms sentence pause.
+    fn http_take(&mut self, pcm: &[i16], rate: u32, t_ms: u64) -> TurnProduct {
+        let mut product = self.push_mic(pcm, rate, t_ms);
+        if product
+            .events
+            .iter()
+            .any(|event| event.contains("\"type\":\"error\""))
+        {
+            return product;
+        }
+        let n = audio::samples_per_frame(rate, 20).max(1);
+        let quiet = vec![0i16; n];
+        for i in 0u64..36 {
+            let next = self.push_mic(&quiet, rate, t_ms.saturating_add(i * 20));
+            if product.reply.is_empty() {
+                product.reply = next.reply.clone();
+            }
+            product.events.extend(next.events);
+            if !next.pcm.is_empty() {
+                if product.pcm.is_empty() {
+                    product.pcm = next.pcm;
+                    product.rate = next.rate;
+                } else {
+                    product.pcm.extend(next.pcm);
+                }
+                product.rate = next.rate;
+                if !next.reply.is_empty() {
+                    product.reply = next.reply;
+                }
+            }
+            if next.cut {
+                product.cut = true;
+                product.pcm.clear();
+            }
+        }
+        product
+    }
+
     fn exchange(&mut self, kind: Kind) -> Result<TickOut, String> {
         if let Some(err) = &self.err {
             return Err(err.clone());
@@ -282,6 +325,9 @@ fn thread_main(
     );
     duplex.set_cut(mouth_kind.cut());
     duplex.set_finish(true);
+    let sentence_ms = sentence_pause_ms();
+    duplex.set_sentence_ms(sentence_ms);
+    eprintln!("duplex: sentence pause {sentence_ms} ms");
     let note = Arc::new(Mutex::new(Note::blank()));
     let last_turn = Arc::new(Mutex::new(None));
     let ear_point = Arc::new(Mutex::new(None));
@@ -311,6 +357,24 @@ fn thread_main(
     let mut reply_open = false;
     while let Ok(job) = job_rx.recv() {
         let out = match job.kind {
+            Kind::BeginTake => {
+                carry.clear();
+                duplex.begin_take();
+                phase = "listening";
+                TickOut {
+                    product: TurnProduct::events(Vec::new()),
+                    phase,
+                    level: 0.0,
+                }
+            }
+            Kind::EndTake => {
+                duplex.end_take();
+                TickOut {
+                    product: TurnProduct::events(Vec::new()),
+                    phase,
+                    level: 0.0,
+                }
+            }
             Kind::Stop => {
                 duplex.halt();
                 phase = "idle";
@@ -539,6 +603,14 @@ fn wire_brain(
     });
 }
 
+fn sentence_pause_ms() -> u32 {
+    let raw = std::env::var("GALION_EOT_SILENCE_MS").unwrap_or_default();
+    let parsed: u32 = raw.trim().parse().unwrap_or(horbm_duplex_poc::SENTENCE_PAUSE_MS);
+    let grid = horbm_duplex_poc::FRAME_MS;
+    let snapped = ((parsed.saturating_add(grid / 2)) / grid) * grid;
+    snapped.clamp(480, 720)
+}
+
 fn open_ear() -> (Ear, &'static str) {
     let Ok(dir) = std::env::var("GALION_VOSK_MODEL") else {
         eprintln!("duplex: vosk off (GALION_VOSK_MODEL not set)");
@@ -666,6 +738,18 @@ impl Pipeline for DuplexPipeline {
                 crate::pipeline::MicStep::Product(quiet_error(&err))
             }
         }
+    }
+
+    fn commit_pcm(&mut self, pcm: &[i16], rate: u32, t_ms: u64) -> TurnProduct {
+        // POST /v1/turn shares this pipe. Begin drops the previous
+        // hypothesis so a new wav cannot append to an earlier ramble.
+        // /v1/mic posts a level only and never touches the recognizer.
+        if let Err(err) = self.exchange(Kind::BeginTake) {
+            return quiet_error(&err);
+        }
+        let product = self.http_take(pcm, rate, t_ms);
+        let _ = self.exchange(Kind::EndTake);
+        product
     }
 
     fn push_text(&mut self, text: &str, _t_ms: u64) -> TurnProduct {

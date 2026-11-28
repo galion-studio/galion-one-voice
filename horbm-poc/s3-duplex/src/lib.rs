@@ -27,6 +27,7 @@ mod wav;
 pub use chimera_mouth::ChimeraSpeak;
 pub use duplex::{
     gap_ms, AnswerLine, DraftCard, Duplex, Event, FrameOut, PrefixHint, SpeechCut,
+    SENTENCE_PAUSE_MS,
 };
 pub use measure::{measure, measure_with, Report};
 pub use mouth::{ChunkKind, Mouth, MouthChunk, SpeakChunk, StubMouth};

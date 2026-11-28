@@ -28,10 +28,28 @@ sh horbm-poc/m1-mouth/scripts/fetch-voice.sh
 ```
 
 `GALION_VOSK_MODEL` is the Vosk small-en directory already on the laptop
-(`am/final.mdl` and `conf/model.conf`). `GALION_PREFIX_INDEX` is
+(`am/final.mdl` and `conf/model.conf`). That small model stays the
+default. An optional bigger CPU model is `vosk-model-en-us-0.22-lgraph`
+(weights Apache-2.0, permissive; libvosk code Apache-2.0, permissive).
+Fetch it with `sh horbm-poc/scripts/fetch-vosk-lgraph.sh` and point
+`GALION_VOSK_MODEL` at the printed directory. Unset it to keep the small
+model. `GALION_PREFIX_INDEX` is
 `/mnt/g/galion/work/horbm-prefix/index/prefix.fst` when that file is
 present. If it is missing, the server logs `prefix-index: off` and
 still runs.
+
+`GALION_EOT_SILENCE_MS` is the sentence pause (default 640, rounded to
+80 ms, clamped to 480–720). A flat line waits that long. A rise or a
+fall still yields at 80 or 160 ms. `?eot=` on the Galion One page is the
+same pause for the on-device cut.
+
+## Test server
+
+Do not start a second process on 7881 while the live one is up.
+`sh horbm-poc/scripts/run-turn-test.sh` binds `127.0.0.1:7882`. It
+refuses port 7881. `POST /v1/turn` resets the shared recognizer at the
+start and end of each take. `POST /v1/mic` is a level and has no
+recognizer. The duplex page does not ask the browser to cancel echo.
 
 ## Run
 

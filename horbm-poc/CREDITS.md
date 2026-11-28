@@ -64,7 +64,8 @@ Joined from `cursor/m1-piper-mouth-14d4` (`c4c4d17c`). The crate's own `CREDITS.
 | Vocos code (not compiled) | MIT | — | permissive |
 | Matcha icefall weights and `vocos-22khz-univ.onnx`, fetched, not committed | Apache-2.0, per sherpa-onnx issue 4265 (21 November 2026), LJ Speech public domain | Apache-2.0 | permissive |
 | `lexicon-en-us.txt`, fetched, not committed | no SPDX line; CMUdict notice is an unrestricted grant with a request for acknowledgement | none | permissive |
-| `vosk-model-small-en-us-0.15`, fetched, not committed, used by `wer.sh` | Apache-2.0 | Apache-2.0 | permissive |
+| `vosk-model-small-en-us-0.15`, fetched, not committed, used by `wer.sh`. This is the default `GALION_VOSK_MODEL`. | Apache-2.0 (vosk-api / libvosk code) | Apache-2.0 | permissive |
+| `vosk-model-en-us-0.22-lgraph`, optional, fetched by `scripts/fetch-vosk-lgraph.sh` into gitignored `data/asr/`, not the default | Apache-2.0 (same vosk-api / libvosk code, no weights in that repo) | Apache-2.0 | permissive |
 
 espeak-ng and piper-phonemize are GPL-3.0-or-later (restrictive). This workspace does not link them. The fetch scripts delete `espeak-ng-data` from the archives. The successor Piper engine at `OHF-Voice/piper1-gpl` is GPL-3.0-or-later (restrictive) and is not used.
 

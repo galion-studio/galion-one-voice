@@ -167,6 +167,7 @@ pub async fn dot_state(State(app): State<AppState>) -> Response {
     json_response(StatusCode::OK, body)
 }
 
+/// Level only. This route does not touch the recognizer.
 pub async fn mic_level(State(app): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     if !origin_ok(&headers, &app) {
         return StatusCode::FORBIDDEN.into_response();

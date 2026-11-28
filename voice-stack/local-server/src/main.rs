@@ -46,6 +46,8 @@ fn real_main() -> Result<(), String> {
                      Binds 127.0.0.1 or ::1. GALION_VOICE_WS overrides the default when --addr is absent.\n\
                      GALION_SAMANTHA_WS is a deprecated alias and logs one warning.\n\
                      Duplex reads GALION_HORBM_KNOWLEDGE, GALION_VOSK_MODEL, and HORBM_DATA.\n\
+                     GALION_VOSK_MODEL stays the small model unless you point it at another directory.\n\
+                     GALION_EOT_SILENCE_MS is the sentence pause (default 640, clamped to 480-720).\n\
                      GALION_PREFIX_INDEX is optional. A missing index stays off.\n\
                      The duplex mouth is Piper unless --mouth or GALION_DUPLEX_MOUTH says otherwise.\n\
                      This binary is built with rustc 1.100.1.\n\

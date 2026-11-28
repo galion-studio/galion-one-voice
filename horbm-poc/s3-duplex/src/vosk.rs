@@ -62,9 +62,20 @@ impl Drop for VoskPartials {
 
 impl Partials for VoskPartials {
     fn finish_utterance(&mut self) -> String {
-        let text = json_string(&self.ffi.final_result(self.rec), "text");
+        let heard = std::mem::take(&mut self.last);
+        // The partial is already the line. `final_result` flushes the
+        // lattice and is the wait between the pause and the first mouth
+        // samples. Reset drops that lattice.
+        if !heard.is_empty() {
+            self.ffi.reset(self.rec);
+            return heard;
+        }
+        json_string(&self.ffi.final_result(self.rec), "text")
+    }
+
+    fn reset(&mut self) {
+        self.ffi.reset(self.rec);
         self.last.clear();
-        text
     }
 
     fn push_frame(&mut self, pcm: &[i16], _t_ms: u64) -> String {
@@ -125,6 +136,7 @@ struct Ffi {
     result: ResultFn,
     final_result: ResultFn,
     partial: ResultFn,
+    reset: ResetFn,
     rec_free: RecFree,
     set_log: SetLog,
     // Leaked for the process so the function pointers stay mapped.
@@ -137,6 +149,7 @@ type RecNew = unsafe extern "C" fn(*mut c_void, f32) -> *mut c_void;
 type SetWords = unsafe extern "C" fn(*mut c_void, c_int);
 type AcceptS = unsafe extern "C" fn(*mut c_void, *const i16, c_int) -> c_int;
 type ResultFn = unsafe extern "C" fn(*mut c_void) -> *const c_char;
+type ResetFn = unsafe extern "C" fn(*mut c_void);
 type RecFree = unsafe extern "C" fn(*mut c_void);
 type SetLog = unsafe extern "C" fn(c_int);
 
@@ -201,6 +214,10 @@ impl Ffi {
                 partial: std::mem::transmute::<*mut c_void, ResultFn>(sym(
                     handle,
                     "vosk_recognizer_partial_result",
+                )?),
+                reset: std::mem::transmute::<*mut c_void, ResetFn>(sym(
+                    handle,
+                    "vosk_recognizer_reset",
                 )?),
                 rec_free: std::mem::transmute::<*mut c_void, RecFree>(sym(
                     handle,
@@ -277,6 +294,12 @@ impl Ffi {
     fn final_result(&self, rec: *mut c_void) -> String {
         // SAFETY: same as `result`. libvosk resets the recognizer.
         cstr(unsafe { (self.final_result)(rec) })
+    }
+
+    fn reset(&self, rec: *mut c_void) {
+        // SAFETY: `rec` is a live recognizer. This drops the lattice.
+        // It does not decode it, so it does not stall the mouth.
+        unsafe { (self.reset)(rec) }
     }
 
     fn recognizer_free(&self, rec: *mut c_void) {
