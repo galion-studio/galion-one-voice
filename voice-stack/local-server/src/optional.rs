@@ -82,9 +82,7 @@ pub fn sentence_pause_ms() -> u32 {
         .trim()
         .parse()
         .unwrap_or(horbm_duplex_poc::SENTENCE_PAUSE_MS);
-    let grid = horbm_duplex_poc::FRAME_MS;
-    let snapped = ((parsed.saturating_add(grid / 2)) / grid) * grid;
-    snapped.clamp(480, 720)
+    horbm_duplex_poc::snap_sentence_ms(parsed)
 }
 
 pub fn native_mouth_selected() -> bool {
@@ -256,7 +254,7 @@ pub fn report(facts: &Facts<'_>) -> Vec<Part> {
         "eot_silence",
         "on",
         format!(
-            "{} ms sentence pause (GALION_EOT_SILENCE_MS, default 640, clamped 480-720)",
+            "{} ms finished-line pause (GALION_EOT_SILENCE_MS, default 240, clamped 160-720; fillers stay at 640)",
             facts.eot_ms
         ),
     ));

@@ -262,6 +262,7 @@ let playAn=null, playData=null;
 let sessionToken="";
 let hearReplies=false;
 let voiceWs=null, dxSeq=0, dxFrame=[], dxCarry=0, dxHold=null, dxNextAt=0, dxSources=[], dxWorkletReady=false;
+let dxLastSpeech=0, dxInterruptAt=0, dxHeardSent=false, dxAllowSpeech=false;
 const DX_FRAME=1280;
 
 function sessionHeaders(extra){
@@ -1069,6 +1070,35 @@ function probeDuplex(){
 const DX_WORKLET=`class GvDx extends AudioWorkletProcessor{
   process(ins){const c=ins[0]&&ins[0][0];if(c&&c.length)this.port.postMessage(c.slice(0));return true;}}
 registerProcessor("gv-dx",GvDx);`;
+function dxRms(pcm){
+  let s=0; for(let i=0;i<pcm.length;i++){ const v=pcm[i]; s+=v*v; }
+  return Math.sqrt(s/pcm.length);
+}
+function sendHeard(fields){
+  if(voiceWs&&voiceWs.readyState===1){
+    try{ voiceWs.send(JSON.stringify(Object.assign({type:"heard"}, fields))); }catch(e){}
+  }
+  const row=openTurn; if(!row) return;
+  if(typeof fields.heard_gap_ms==="number") row.heardGap=fields.heard_gap_ms;
+  if(typeof fields.heard_first_audio_ms==="number") row.heardFirst=fields.heard_first_audio_ms;
+  if(typeof fields.heard_stop_ms==="number") row.heardStop=fields.heard_stop_ms;
+  renderLog();
+}
+function noteDxMic(samples){
+  if(dxRms(samples)<200) return;
+  const now=performance.now();
+  if(dxSources.length){ if(!dxInterruptAt) dxInterruptAt=now; }
+  else dxLastSpeech=now;
+}
+function noteDxScheduled(pcm){
+  if(!dxAllowSpeech||dxHeardSent||!dxLastSpeech) return;
+  let speech=false;
+  for(let i=0;i<pcm.length;i++){ if(pcm[i]!==0){ speech=true; break; } }
+  if(!speech) return;
+  const gap=Math.round(performance.now()-dxLastSpeech);
+  dxHeardSent=true;
+  sendHeard({heard_gap_ms:gap, heard_first_audio_ms:gap});
+}
 function stopDuplexPlay(){
   for(const s of dxSources){ try{s.onended=null; s.stop(0);}catch(e){} try{s.disconnect();}catch(e){} }
   dxSources=[]; dxNextAt=0;
@@ -1091,7 +1121,7 @@ function pushDuplexMic(input,inRate){
     const a=input[i]||0, b=input[Math.min(i+1,input.length-1)]||a;
     const s=Math.max(-1,Math.min(1,a+(b-a)*frac));
     dxFrame.push((s*32767)|0);
-    if(dxFrame.length===DX_FRAME){ sendDx(dxFrame); dxFrame=[]; }
+    if(dxFrame.length===DX_FRAME){ sendDx(dxFrame); noteDxMic(dxFrame); dxFrame=[]; }
     pos+=step;
   }
   dxCarry=pos-input.length;
@@ -1115,6 +1145,7 @@ function playDuplexPcm(pcm,rate){
   const src=micCtx.createBufferSource(); src.buffer=buf; src.connect(playAn);
   const when=Math.max(micCtx.currentTime, dxNextAt);
   src.start(when); dxNextAt=when+buf.duration;
+  noteDxScheduled(pcm);
   dxSources.push(src); playing=true; playId="duplex"; turnsInFlight=0;
   src.onended=()=>{
     const at=dxSources.indexOf(src); if(at>=0) dxSources.splice(at,1);
@@ -1139,7 +1170,7 @@ function sourceOf(sources, reply, cardId){
 }
 function ensureTurn(){
   if(!openTurn){
-    openTurn={heard:"",source:"",card:"",reply:"",ttfa:null,gap:null};
+    openTurn={heard:"",source:"",card:"",reply:"",ttfa:null,gap:null,heardGap:null,heardFirst:null,heardStop:null};
     turnRows.push(openTurn);
     if(turnRows.length>24) turnRows.shift();
   }
@@ -1156,8 +1187,11 @@ function renderLog(){
       +" | source: "+(row.source||"—")
       +" | card: "+(row.card||"—")
       +" | reply: "+(row.reply||"—")
-      +" | ttfa: "+msField(row.ttfa)
-      +" | gap: "+msField(row.gap);
+      +" | worker first audio: "+msField(row.ttfa)
+      +" | frame gap: "+msField(row.gap)
+      +" | heard gap: "+msField(row.heardGap)
+      +" | heard first audio: "+msField(row.heardFirst)
+      +" | heard stop: "+msField(row.heardStop);
     ol.appendChild(li);
   }
   ol.scrollTop=ol.scrollHeight;
@@ -1179,17 +1213,20 @@ function noteTurn(msg){
   if(msg.event==="eot"){
     const heard=(typeof msg.text==="string"&&msg.text)?msg.text:lastPartial;
     lastPartial="";
+    dxHeardSent=false; dxAllowSpeech=false;
     if(openTurn&&openTurn.heard) closeTurn();
     ensureTurn().heard=heard||"";
     renderLog();
     return;
   }
+  if(msg.event==="backchannel"){ dxAllowSpeech=false; return; }
   if(msg.event==="guess"){
     if(typeof msg.id==="string"&&msg.id) ensureTurn().card=msg.id;
     renderLog();
     return;
   }
   if(msg.event==="speak_start"){
+    dxAllowSpeech=true;
     const row=ensureTurn();
     if(typeof msg.text==="string"&&msg.text) row.reply=msg.text;
     if(typeof msg.gap_ms==="number"&&isFinite(msg.gap_ms)) row.gap=msg.gap_ms;
@@ -1203,13 +1240,25 @@ function noteTurn(msg){
     renderLog();
     return;
   }
+  if(msg.event==="heard"){
+    const row=ensureTurn();
+    if(typeof msg.heard_gap_ms==="number") row.heardGap=msg.heard_gap_ms;
+    if(typeof msg.heard_first_audio_ms==="number") row.heardFirst=msg.heard_first_audio_ms;
+    if(typeof msg.heard_stop_ms==="number") row.heardStop=msg.heard_stop_ms;
+    renderLog();
+  }
   if(msg.event==="reply_done"){ renderLog(); closeTurn(); }
 }
 function onDuplexMessage(ev){
   if(typeof ev.data==="string"){
     let msg; try{ msg=JSON.parse(ev.data); }catch(e){ return; }
     noteTurn(msg);
-    if(msg.type==="duplex"&&msg.event==="barge_in"){ stopDuplexPlay(); turnsInFlight=0; return; }
+    if(msg.type==="duplex"&&msg.event==="barge_in"){
+      const stop=dxInterruptAt?Math.round(performance.now()-dxInterruptAt):null;
+      stopDuplexPlay(); dxInterruptAt=0; dxAllowSpeech=false; turnsInFlight=0;
+      if(stop!=null) sendHeard({heard_stop_ms:stop});
+      return;
+    }
     if(msg.type==="duplex"&&msg.event==="eot"&&!playing){ turnsInFlight=1; return; }
     if(msg.type==="duplex"&&(msg.event==="speak_start"||msg.event==="first_audio")){ turnsInFlight=0; return; }
     if(msg.type==="dot"&&msg.state==="idle") turnsInFlight=0;
