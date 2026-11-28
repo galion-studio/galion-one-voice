@@ -119,6 +119,7 @@ function noteTurn(msg){
     if (typeof msg.reply === "string" && msg.reply) row.reply = msg.reply;
     const got = sourceOf(msg.sources, row.reply, row.card);
     if (got) { row.source = got.source; if (got.card) row.card = got.card; }
+    else if (typeof msg.source === "string" && msg.source && !row.source) row.source = msg.source;
     renderLog();
     return;
   }

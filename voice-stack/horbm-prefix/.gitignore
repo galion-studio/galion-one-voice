@@ -4,3 +4,5 @@
 /extract/
 *.fst
 holdout.jsonl
+replies.pack
+replies.meta.json
