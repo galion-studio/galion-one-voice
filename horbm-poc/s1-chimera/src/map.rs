@@ -5,8 +5,9 @@
 //! Fant open quotient, breathiness, nasal coupling, mouth openness.
 //!
 //! CHIMERA's lungs are a pressure boundary in cm H₂O (`VoiceSource::pressure`), not a
-//! volume. Volume is not mapped. Pitch is not on the frame, so F0 stays CHIMERA's
-//! default (110 Hz on the male body).
+//! volume. Relative volume scales `HumanVoice::output_gain` (1 is the body's default
+//! gain). It is not a litre. F0 is `VoiceSource::f0`. A non-positive or non-finite
+//! `f0_hz` keeps the male default, 110 Hz.
 
 use chimera::anatomy::human::{ArticKey, ArticPatch, BodyMix, NEUTRAL};
 use chimera::control::articulators::artic_spec;
@@ -96,8 +97,10 @@ impl Vowel {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BodyFrame {
     pub phase: Phase,
-    /// Relative volume, 0..1. Not mapped. CHIMERA has no lung-volume control.
+    /// Relative volume, 0..1. Not a litre. Scales output gain. 1 is the body's default.
     pub volume: f32,
+    /// Fundamental frequency in Hz. `0` or non-finite keeps the male default (110 Hz).
+    pub f0_hz: f32,
     /// +1 inhale through −1 exhale, as in `horbm_breath::Frame`.
     pub flow: f32,
     /// Relative subglottal pressure. Used on [`Phase::Speech`] only.
@@ -131,6 +134,10 @@ pub struct Mapped {
     pub tb_x: f64,
     pub tb_y: f64,
     pub velum: f64,
+    /// Hz written to `VoiceSource::f0`.
+    pub f0_hz: f64,
+    /// Multiplier on the body's default `output_gain`. 1 at volume 1.
+    pub gain: f64,
 }
 
 /// Inverse of CHIMERA's line `open_quotient = 0.78 - 0.36 * tension + open_phase`
@@ -158,11 +165,14 @@ pub fn map_frame(frame: &BodyFrame) -> Mapped {
     let tension = tension_from_open_quotient(frame.open_quotient, open_phase);
     let (pressure_cm_h2o, voiced, gate) = lungs(frame);
     let (artic, tip_free, jaw, lip_ap, tb_x, tb_y, velum) = articulators(frame);
+    let f0_hz = f0_hz(frame.f0_hz);
+    let gain = gain(frame.volume);
     let mut source = SourcePatch::default();
     source.pressure = Some(pressure_cm_h2o);
     source.breathiness = Some(breathiness);
     source.tension = Some(tension);
     source.voiced = Some(voiced);
+    source.f0 = Some(f0_hz);
     Mapped {
         source,
         artic,
@@ -177,6 +187,27 @@ pub fn map_frame(frame: &BodyFrame) -> Mapped {
         tb_x,
         tb_y,
         velum,
+        f0_hz,
+        gain,
+    }
+}
+
+/// Male `DEFAULT_SOURCE.f0` when the frame does not name a pitch.
+fn f0_hz(hz: f32) -> f64 {
+    let hz = f64::from(hz);
+    if hz.is_finite() && hz > 0.0 {
+        hz.clamp(40.0, 800.0)
+    } else {
+        chimera::voice::human_voice::DEFAULT_SOURCE.f0
+    }
+}
+
+/// Linear gain. CHIMERA has no lung-volume parameter, so relative volume is this knob.
+fn gain(volume: f32) -> f64 {
+    if volume.is_finite() {
+        f64::from(volume).clamp(0.0, 1.0)
+    } else {
+        0.0
     }
 }
 
@@ -348,25 +379,48 @@ mod tests {
             breathiness: 0.2,
             nasal_coupling: 0.0,
             mouth_openness: 0.5,
+            f0_hz: 0.0,
             pause: false,
             posture: Posture::Openness,
         }
     }
 
     #[test]
-    fn volume_is_not_mapped() {
+    fn volume_scales_gain_and_does_not_move_pressure() {
         let mut low = speech();
-        low.volume = 0.1;
+        low.volume = 0.25;
+        low.f0_hz = 180.0;
         let mut high = speech();
-        high.volume = 0.9;
+        high.volume = 1.0;
+        high.f0_hz = 180.0;
         let a = map_frame(&low);
         let b = map_frame(&high);
+        assert!((a.gain - 0.25).abs() < 1e-12);
+        assert!((b.gain - 1.0).abs() < 1e-12);
         assert_eq!(a.pressure_cm_h2o.to_bits(), b.pressure_cm_h2o.to_bits());
         assert_eq!(a.jaw.to_bits(), b.jaw.to_bits());
         assert_eq!(a.velum.to_bits(), b.velum.to_bits());
         assert_eq!(a.tension.to_bits(), b.tension.to_bits());
         assert_eq!(a.gate.to_bits(), b.gate.to_bits());
         assert_eq!(a.voiced, b.voiced);
+        assert!((a.f0_hz - 180.0).abs() < 1e-12);
+        assert_eq!(a.source.f0, Some(180.0));
+        assert_eq!(b.source.f0, Some(180.0));
+    }
+
+    #[test]
+    fn a_missing_f0_keeps_the_male_default() {
+        let mut frame = speech();
+        frame.f0_hz = 0.0;
+        let mapped = map_frame(&frame);
+        assert!((mapped.f0_hz - 110.0).abs() < 1e-12);
+        assert_eq!(mapped.source.f0, Some(110.0));
+        frame.f0_hz = f32::NAN;
+        assert!((map_frame(&frame).f0_hz - 110.0).abs() < 1e-12);
+        frame.f0_hz = 2_000.0;
+        assert!((map_frame(&frame).f0_hz - 800.0).abs() < 1e-12);
+        frame.volume = 1.7;
+        assert!((map_frame(&frame).gain - 1.0).abs() < 1e-12);
     }
 
     #[test]
@@ -548,6 +602,7 @@ mod tests {
         frame.breathiness = f32::NEG_INFINITY;
         frame.nasal_coupling = f32::NAN;
         frame.mouth_openness = f32::NAN;
+        frame.f0_hz = f32::NAN;
         let mapped = map_frame(&frame);
         assert!(mapped.pressure_cm_h2o.is_finite());
         assert!(mapped.tension.is_finite());
@@ -556,5 +611,8 @@ mod tests {
         assert!(mapped.tb_y.is_finite());
         assert!(mapped.velum.is_finite());
         assert!(mapped.gate.is_finite());
+        assert!(mapped.f0_hz.is_finite());
+        assert!(mapped.gain.is_finite());
+        assert_eq!(mapped.gain, 0.0);
     }
 }

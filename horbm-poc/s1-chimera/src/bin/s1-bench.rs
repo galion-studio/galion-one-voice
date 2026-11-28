@@ -119,7 +119,7 @@ fn main() {
     println!("rtf_p50: {p50_rtf:.6}");
     println!("rtf_p95: {p95_rtf:.6}");
     println!("steady_allocs: {allocs}");
-    println!("unmapped: volume, f0");
+    println!("mapped: volume=output_gain f0=VoiceSource.f0");
     println!("rms_pass: after the timed loop, a fresh voice, not included in rtf");
     for level in &levels {
         println!(

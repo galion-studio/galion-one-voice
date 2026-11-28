@@ -1,0 +1,8 @@
+/target
+*.wav
+*.pcm
+*.f32
+*.onnx
+/weights
+/data/
+s2-speak/data/

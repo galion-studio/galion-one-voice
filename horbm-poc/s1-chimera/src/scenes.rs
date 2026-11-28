@@ -42,6 +42,7 @@ pub fn held_vowel(vowel: Vowel) -> BodyFrame {
         nasal_coupling: 0.02,
         // Mouth target `Lungs` starts from, and `MouthControls::from_breath_frame` treats as rest.
         mouth_openness: 0.5,
+        f0_hz: 0.0,
         pause: false,
         posture: Posture::Vowel(vowel),
     }
@@ -67,6 +68,7 @@ fn breath_in() -> BodyFrame {
         breathiness: 1.0,
         nasal_coupling: 0.02,
         mouth_openness: 0.35,
+        f0_hz: 0.0,
         pause: false,
         posture: Posture::Openness,
     }

@@ -3,7 +3,7 @@
 
 [workspace]
 resolver = "2"
-members = ["s1-chimera"]
+members = ["s1-chimera", "s2-speak", "s3-duplex"]
 
 [profile.release]
 opt-level = 3

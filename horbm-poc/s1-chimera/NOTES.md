@@ -32,7 +32,7 @@ CHIMERA is used as published. It is not rewritten. Commit `68b4bc7b68c33a458ec78
 
 Articulators (`anatomy/human.rs`, `control/articulators.rs`): jaw cm, tongue body `tbX`/`tbY` cm, lip aperture / protrusion / width, velum as port area cm². `NEUTRAL.velum` is −0.15 (a little past closed). The planner's nasal-consonant gesture uses 0.45 cm² (`phonetics/planner.rs`). Calibrated vowels are `vowel_artic(ipa, body)`. `/m/` is `phoneme("m", body)`: lips closed, and the velum is a separate gesture.
 
-There is no lung-volume parameter. F0 is a source field. The breath frame has no pitch, so F0 is not mapped.
+There is no lung-volume parameter. Relative volume scales `HumanVoice::output_gain` (1 is the body's default gain). It is not a litre and it does not change cm H₂O. F0 is `VoiceSource::f0`. `f0_hz` of 0 or non-finite keeps the male default, 110 Hz. The bench scenes leave `f0_hz` at 0 and set volume to 0.55, so this run is quieter than the earlier unmapped one.
 
 ## 2. Plan
 
@@ -40,7 +40,7 @@ Crate `horbm-poc/s1-chimera`, package `s1-chimera`, git dependency on CHIMERA at
 
 API:
 
-- `BodyFrame` — the breath fields, plus `pause`, plus `Posture` (`Openness`, `Vowel`, `Hum`). One mouth openness cannot name /i/ versus /ɑ/. The vowel and the hum are CHIMERA's own targets.
+- `BodyFrame` — the breath fields, plus `f0_hz`, plus `pause`, plus `Posture` (`Openness`, `Vowel`, `Hum`). One mouth openness cannot name /i/ versus /ɑ/. The vowel and the hum are CHIMERA's own targets.
 - `map_frame(&BodyFrame) -> Mapped` — pure. Tests hit this. No audio.
 - `ChimeraMouth::render_frame(&BodyFrame) -> [f32; 1280]` — `set_articulation`, `set_source`, `set_gate`, then one `render`. Tables are parsed in `new`.
 
@@ -52,8 +52,8 @@ Map, with the source of each scale:
 |---|---|---|
 | `pressure` on speech | `VoiceSource.pressure` | `7.2 * relative`, clamped. 7.2 is their vowel default. Not a calibration. |
 | `flow` on inhale / exhale | same, sign from the phase | `±7.2 * scale * max(\|flow\|, 0.35)`. Scales 0.50 and 0.55 are knobs. Phase picks the sign. |
-| `volume` | nothing | Not mapped. |
-| pitch | `f0` | Not mapped. Male default 110 Hz remains. |
+| `volume` | `output_gain` | Linear, clamped 0..1. 1 is the gain `HumanVoice::new` set. Not a litre. |
+| `f0_hz` | `VoiceSource.f0` | Clamped to 40..800 Hz. 0 or non-finite keeps 110 Hz. |
 | `open_quotient` | `tension` | Inverse of their line, male `open_phase` 0, clamped 0..1. |
 | `breathiness` | `breathiness` | Clamped 0..1. |
 | `nasal_coupling` | velum cm² | Linear from `NEUTRAL.velum` to 0.45. |
@@ -92,7 +92,7 @@ PASS on a machine is: every RMS-pass sample finite, `steady_allocs` 0, mean real
 
 ### VM run (hint, not the gate)
 
-One `cargo run --release -p s1-chimera --bin s1-bench` on this VM, after `cargo test --release -p s1-chimera` (16 passed). Release profile: opt-level 3, thin LTO, codegen-units 1. The model string is what `/proc/cpuinfo` printed. It is not a fuller brand string; the line is `Intel(R) Xeon(R) Processor`. Four processors were online. The bench pinned itself to CPU 0 and spawned no threads.
+One `cargo run --release -p s1-chimera --bin s1-bench` on this VM, after `cargo test --release -p s1-chimera` (18 passed). Release profile: opt-level 3, thin LTO, codegen-units 1. The model string is what `/proc/cpuinfo` printed. It is not a fuller brand string; the line is `Intel(R) Xeon(R) Processor`. Four processors were online. The bench pinned itself to CPU 0 and spawned no threads. Scene volume is 0.55, and that now scales output gain, so these levels are not the earlier unmapped run.
 
 ```
 cpu_model: Intel(R) Xeon(R) Processor
@@ -109,33 +109,30 @@ internal_hz: 64000
 warmup: three passes over the script, not timed
 timed_chunks: 116
 passes: 2
-min_ms: 7.464036
-p50_ms: 7.775032
-p95_ms: 7.986736
-max_ms: 9.671095
-mean_ms: 7.801414
-rtf_mean: 0.097518
-rtf_p50: 0.097188
-rtf_p95: 0.099834
+min_ms: 7.408885
+p50_ms: 7.734616
+p95_ms: 7.912575
+max_ms: 7.999368
+mean_ms: 7.726585
+rtf_mean: 0.096582
+rtf_p50: 0.096683
+rtf_p95: 0.098907
 steady_allocs: 0
-```
-
-p95 chunk 7.99 ms is under 80 ms. Mean real-time factor 0.098 is under 1. Steady-state `alloc` count during the 116 timed chunks is 0.
-
-Verdict on this VM: **PASS**. This is not the laptop gate.
-
-Scene levels from the untimed pass after the clock (RMS of the chunk samples, not dB SPL, not a listening test). The laugh-like peak is 0.75, which is the ceiling in CHIMERA's output limiter (`human_voice.rs`, hold when the envelope passes 0.75).
-
-```
-scene vowel-ɑ frames=8 rms=0.08560053 rms_last4=0.08912653 peak=0.24519551 finite=true
-scene vowel-i frames=8 rms=0.07399183 rms_last4=0.07247096 peak=0.23866269 finite=true
-scene vowel-u frames=8 rms=0.06052610 rms_last4=0.05949324 peak=0.17595373 finite=true
-scene nasal-hum frames=8 rms=0.05038762 rms_last4=0.04945446 peak=0.18857192 finite=true
-scene breath-in frames=6 rms=0.00943494 rms_last4=0.00801826 peak=0.07175756 finite=true
-scene sigh-like frames=8 rms=0.00937422 rms_last4=0.00491376 peak=0.08972486 finite=true
-scene laugh-like frames=12 rms=0.13557726 rms_last4=0.11607258 peak=0.75000000 finite=true
+mapped: volume=output_gain f0=VoiceSource.f0
+rms_pass: after the timed loop, a fresh voice, not included in rtf
+scene vowel-ɑ frames=8 rms=0.04708030 rms_last4=0.04901959 peak=0.13485754 finite=true
+scene vowel-i frames=8 rms=0.04069551 rms_last4=0.03985903 peak=0.13126448 finite=true
+scene vowel-u frames=8 rms=0.03328936 rms_last4=0.03272128 peak=0.09677456 finite=true
+scene nasal-hum frames=8 rms=0.02771319 rms_last4=0.02719996 peak=0.10371456 finite=true
+scene breath-in frames=6 rms=0.00378809 rms_last4=0.00320730 peak=0.02913279 finite=true
+scene sigh-like frames=8 rms=0.00374969 rms_last4=0.00196551 peak=0.03588995 finite=true
+scene laugh-like frames=12 rms=0.07470647 rms_last4=0.06478891 peak=0.52045345 finite=true
 verdict: PASS
 ```
+
+p95 chunk 7.91 ms is under 80 ms. Mean real-time factor 0.097 is under 1. Steady-state `alloc` count during the 116 timed chunks is 0. The laugh-like peak on this run is 0.52, under CHIMERA's 0.75 output limiter, because volume 0.55 scales the gain.
+
+Verdict on this VM: **PASS**. This is not the laptop gate.
 
 ## 5. Laptop gate
 

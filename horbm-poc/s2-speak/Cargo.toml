@@ -1,0 +1,17 @@
+[package]
+name = "s2-speak"
+description = "English text to CHIMERA gestures and 80 ms audio. HORBM proof of concept, agent S2."
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "s2-say"
+path = "src/bin/s2-say.rs"
+
+[dependencies]
+# Jameson Hodge, MIT. Pinned. Not vendored and not rewritten.
+chimera = { git = "https://github.com/jamesondh/chimera-vocal-synth.git", rev = "68b4bc7b68c33a458ec784f3f58a76672f1c7a19" }
+flate2 = "1"
+serde_json = "1"
