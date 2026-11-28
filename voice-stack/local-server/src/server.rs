@@ -97,6 +97,43 @@ impl RefState {
 
 pub type PipelineFactory = Arc<dyn Fn() -> Box<dyn Pipeline> + Send + Sync>;
 
+/// Optional brain pieces reported by `GET /health`.
+/// `on` fields are the words `on` and `off`. `vosk_model` is
+/// `lgraph`, `small`, `custom`, or `off`. `why` says which path, or why it is off.
+#[derive(Clone, Debug)]
+pub struct OptionalReport {
+    pub prefix_index: &'static str,
+    pub prefix_why: String,
+    pub convo_replies: &'static str,
+    pub convo_replies_count: u64,
+    pub convo_why: String,
+    pub vosk_model: &'static str,
+    pub vosk_why: String,
+    pub remember: &'static str,
+    pub remember_why: String,
+    pub learn: &'static str,
+    pub learn_why: String,
+}
+
+impl OptionalReport {
+    /// Nothing optional is loaded. Remember and learn stay denied.
+    pub fn unset() -> Self {
+        Self {
+            prefix_index: "off",
+            prefix_why: "not loaded".into(),
+            convo_replies: "off",
+            convo_replies_count: 0,
+            convo_why: "not loaded".into(),
+            vosk_model: "off",
+            vosk_why: "not resolved".into(),
+            remember: "off",
+            remember_why: "GALION_HORBM_REMEMBER unset (off)".into(),
+            learn: "off",
+            learn_why: "GALION_HORBM_LEARN unset (off)".into(),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub bound: SocketAddr,
@@ -112,12 +149,8 @@ pub struct AppState {
     /// `GET /` and `GET /one` stay the Galion One page.
     /// `GET /duplex` serves `duplex.html`. `GET /health` reports `"duplex": true`.
     pub duplex_home: bool,
-    /// `on` when `GALION_PREFIX_INDEX` loaded, otherwise `off`.
-    pub prefix_index: &'static str,
-    /// `on` when `GALION_CONVO_REPLIES` loaded, otherwise `off`.
-    pub convo_replies: &'static str,
-    /// Utterances in that reply table. Zero when it is off.
-    pub convo_replies_count: u64,
+    /// Prefix index, conversational replies, Vosk model, remember, and learn.
+    pub optional: OptionalReport,
 }
 
 #[derive(Clone)]
@@ -238,9 +271,7 @@ pub async fn start(
         ttl,
         None,
         false,
-        false,
-        "off",
-        0,
+        OptionalReport::unset(),
     )
     .await
 }
@@ -254,9 +285,7 @@ pub(crate) async fn start_bound(
     ttl: Duration,
     host: Option<Arc<crate::host::HostSession>>,
     duplex_home: bool,
-    prefix_on: bool,
-    convo_replies: &'static str,
-    convo_replies_count: u64,
+    optional: OptionalReport,
 ) -> Result<Running, ServeError> {
     let (listener, bound) = bind_listener(addr).await?;
     let state = app_state(
@@ -267,9 +296,7 @@ pub(crate) async fn start_bound(
         ttl,
         ui_dir.clone(),
         duplex_home,
-        prefix_on,
-        convo_replies,
-        convo_replies_count,
+        optional,
     );
     let app = router(state, ui_dir);
     let stop = Arc::new(Notify::new());
@@ -299,9 +326,7 @@ pub async fn serve_until_ctrl_c(
     ttl: Duration,
     host: Arc<crate::host::HostSession>,
     duplex_home: bool,
-    prefix_on: bool,
-    convo_replies: &'static str,
-    convo_replies_count: u64,
+    optional: OptionalReport,
 ) -> Result<(), ServeError> {
     let running = start_bound(
         addr,
@@ -312,9 +337,7 @@ pub async fn serve_until_ctrl_c(
         ttl,
         Some(Arc::clone(&host)),
         duplex_home,
-        prefix_on,
-        convo_replies,
-        convo_replies_count,
+        optional,
     )
     .await?;
     eprintln!(
@@ -380,9 +403,7 @@ fn app_state(
     ttl: Duration,
     ui: PathBuf,
     duplex_home: bool,
-    prefix_on: bool,
-    convo_replies: &'static str,
-    convo_replies_count: u64,
+    optional: OptionalReport,
 ) -> AppState {
     let http_pipe = Arc::new(Mutex::new((factory)()));
     AppState {
@@ -396,9 +417,7 @@ fn app_state(
         http_pipe,
         stage: crate::voice_http::new_stage(),
         duplex_home,
-        prefix_index: if prefix_on { "on" } else { "off" },
-        convo_replies: if convo_replies == "on" { "on" } else { "off" },
-        convo_replies_count,
+        optional,
     }
 }
 
@@ -455,12 +474,16 @@ fn health_json(
     voice_ref: &str,
     info: &crate::pipeline::PipeInfo,
     duplex: bool,
-    prefix_index: &str,
-    convo_replies: &str,
-    convo_replies_count: u64,
+    optional: &OptionalReport,
 ) -> String {
-    let prefix_index = if prefix_index == "on" { "on" } else { "off" };
-    let convo_replies = if convo_replies == "on" { "on" } else { "off" };
+    let prefix_index = if optional.prefix_index == "on" { "on" } else { "off" };
+    let convo_replies = if optional.convo_replies == "on" { "on" } else { "off" };
+    let remember = if optional.remember == "on" { "on" } else { "off" };
+    let learn = if optional.learn == "on" { "on" } else { "off" };
+    let vosk_model = match optional.vosk_model {
+        "lgraph" | "small" | "custom" => optional.vosk_model,
+        _ => "off",
+    };
     serde_json::json!({
         "ok": true,
         "schema": SCHEMA,
@@ -468,8 +491,16 @@ fn health_json(
         "loopback": true,
         "duplex": duplex,
         "prefix_index": prefix_index,
+        "prefix_why": optional.prefix_why,
         "convo_replies": convo_replies,
-        "convo_replies_count": convo_replies_count,
+        "convo_replies_count": optional.convo_replies_count,
+        "convo_why": optional.convo_why,
+        "vosk_model": vosk_model,
+        "vosk_why": optional.vosk_why,
+        "remember": remember,
+        "remember_why": optional.remember_why,
+        "learn": learn,
+        "learn_why": optional.learn_why,
         "voice_ref": voice_ref,
         "samantha_ref": voice_ref,
         "vad": info.vad_backend,
@@ -497,9 +528,7 @@ async fn health(State(app): State<AppState>) -> impl IntoResponse {
         app.voice_ref.as_str(),
         &info,
         app.duplex_home,
-        app.prefix_index,
-        app.convo_replies,
-        app.convo_replies_count,
+        &app.optional,
     );
     (
         StatusCode::OK,
@@ -1091,15 +1120,17 @@ mod tests {
                 knowledge_dir: "knowledge".into(),
             },
             false,
-            "off",
-            "off",
-            0,
+            &OptionalReport::unset(),
         );
         assert!(piper.contains("\"mouth\":\"piper\""));
         assert!(piper.contains("\"duplex\":false"));
         assert!(piper.contains("\"prefix_index\":\"off\""));
+        assert!(piper.contains("\"prefix_why\":\"not loaded\""));
         assert!(piper.contains("\"convo_replies\":\"off\""));
         assert!(piper.contains("\"convo_replies_count\":0"));
+        assert!(piper.contains("\"vosk_model\":\"off\""));
+        assert!(piper.contains("\"remember\":\"off\""));
+        assert!(piper.contains("\"learn\":\"off\""));
         assert!(piper.contains("\"mind\":\"horbm\""));
         assert!(piper.contains("\"knowledge_cards\":1506"));
         assert!(piper.contains("\"voice\":\"ljspeech\""));
@@ -1121,10 +1152,23 @@ mod tests {
                 knowledge_dir: "knowledge".into(),
             },
             true,
-            "on",
-            "off",
-            0,
+            &OptionalReport {
+                prefix_index: "on",
+                prefix_why: "auto /index".into(),
+                convo_replies: "on",
+                convo_replies_count: 12,
+                convo_why: "auto 12 utterances /index".into(),
+                vosk_model: "lgraph",
+                vosk_why: "auto lgraph".into(),
+                remember: "off",
+                remember_why: "GALION_HORBM_REMEMBER unset (off)".into(),
+                learn: "off",
+                learn_why: "GALION_HORBM_LEARN unset (off)".into(),
+            },
         );
+        assert!(s711.contains("\"convo_replies\":\"on\""));
+        assert!(s711.contains("\"convo_replies_count\":12"));
+        assert!(s711.contains("\"vosk_model\":\"lgraph\""));
         assert!(s711.contains("\"duplex\":true"));
         assert!(s711.contains("\"prefix_index\":\"on\""));
         assert!(s711.contains("\"mouth\":\"s711\""));

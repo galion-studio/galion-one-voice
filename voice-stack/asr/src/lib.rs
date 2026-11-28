@@ -40,7 +40,7 @@ pub use event::{
 pub use fake::FakeAsr;
 pub use manifest::{parse_manifest, ClipRef};
 pub use open::{open_engine, EngineOpts};
-pub use paths::{cpu_model, find_vosk_lib, find_vosk_model};
+pub use paths::{cpu_model, find_vosk_lib, find_vosk_model, resolve_vosk_model, VoskModel};
 pub use score::{percentile_us, ClipScore, HostInfo, RunScore};
 pub use stream::{final_text, run_stream, StreamReport};
 pub use text::clean_transcript;

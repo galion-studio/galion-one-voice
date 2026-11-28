@@ -29,16 +29,15 @@ sh horbm-poc/m1-mouth/scripts/fetch-voice.sh
 # sh horbm-poc/m1-mouth/scripts/fetch-matcha.sh
 ```
 
-`GALION_VOSK_MODEL` is the Vosk small-en directory already on the laptop
-(`am/final.mdl` and `conf/model.conf`). That small model stays the
-default. An optional bigger CPU model is `vosk-model-en-us-0.22-lgraph`
-(weights Apache-2.0, permissive; libvosk code Apache-2.0, permissive).
-Fetch it with `sh horbm-poc/scripts/fetch-vosk-lgraph.sh` and point
-`GALION_VOSK_MODEL` at the printed directory. Unset it to keep the small
-model. `GALION_PREFIX_INDEX` is
-`/mnt/g/galion/work/horbm-prefix/index/prefix.fst` when that file is
-present. If it is missing, the server logs `prefix-index: off` and
-still runs.
+`GALION_VOSK_MODEL`, when set, is the recognizer directory
+(`am/final.mdl` and `conf/model.conf`). When it is unset, a present
+`vosk-model-en-us-0.22-lgraph` is used, then
+`vosk-model-small-en-us-0.15`. Both weights are Apache-2.0, permissive.
+libvosk code is Apache-2.0, permissive. Fetch both with
+`sh horbm-poc/scripts/fetch-all-optional.sh`. `GALION_PREFIX_INDEX` and
+`GALION_CONVO_REPLIES`, when unset, load the first present `prefix.fst`
+or `replies.fst` under the laptop index directory. A missing file stays
+off and the server still runs. A miss is still `I don't know.`
 
 `GALION_EOT_SILENCE_MS` is the sentence pause (default 640, rounded to
 80 ms, clamped to 480–720). A flat line waits that long. A rise or a

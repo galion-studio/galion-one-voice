@@ -6,6 +6,21 @@ use std::path::{Path, PathBuf};
 use crate::error::AsrError;
 
 pub const MODEL_REL: &str = "weights/asr/vosk-model-small-en-us-0.15";
+const LGRAPH_REL: &str = "horbm-poc/data/asr/vosk-model-en-us-0.22-lgraph";
+const SMALL_RELS: &[&str] = &[
+    MODEL_REL,
+    "horbm-poc/data/asr/vosk-model-small-en-us-0.15",
+    "horbm-poc/m1-mouth/data/asr/vosk-model-small-en-us-0.15",
+    "horbm-poc/s2-speak/data/asr/vosk-model-small-en-us-0.15",
+];
+
+/// A model directory the ear can open. `kind` is `lgraph`, `small`, or `custom`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VoskModel {
+    pub dir: PathBuf,
+    pub kind: &'static str,
+    pub why: String,
+}
 
 pub fn lib_file_name() -> &'static str {
     if cfg!(windows) {
@@ -49,27 +64,95 @@ pub fn model_dir_ok(path: &Path) -> bool {
 }
 
 pub fn find_vosk_model() -> Result<PathBuf, AsrError> {
+    resolve_vosk_model().map(|model| model.dir)
+}
+
+/// Explicit `GALION_VOSK_MODEL` wins. An empty value is unset.
+/// Otherwise the first complete directory wins: the lgraph model, then
+/// the small model. A missing directory is not a transcript.
+pub fn resolve_vosk_model() -> Result<VoskModel, AsrError> {
     if let Ok(explicit) = std::env::var("GALION_VOSK_MODEL") {
-        let path = PathBuf::from(&explicit);
-        if model_dir_ok(&path) {
-            return Ok(path);
+        let explicit = explicit.trim();
+        if !explicit.is_empty() {
+            let path = PathBuf::from(explicit);
+            if model_dir_ok(&path) {
+                return Ok(VoskModel {
+                    kind: kind_of(&path),
+                    why: format!("GALION_VOSK_MODEL={}", path.display()),
+                    dir: path,
+                });
+            }
+            return Err(AsrError::new(format!(
+                "GALION_VOSK_MODEL={explicit} is missing am/final.mdl or conf/model.conf. Run horbm-poc/scripts/fetch-all-optional.sh. No transcript was invented."
+            )));
         }
-        return Err(AsrError::new(format!(
-            "GALION_VOSK_MODEL={explicit} is missing am/final.mdl or conf/model.conf. Run voice-stack/asr/scripts/fetch-models.sh. No transcript was invented."
-        )));
     }
     let mut tried = Vec::new();
-    for root in roots() {
-        let path = root.join(MODEL_REL);
+    for (kind, path) in auto_models() {
         tried.push(path.display().to_string());
         if model_dir_ok(&path) {
-            return Ok(path);
+            return Ok(VoskModel {
+                kind,
+                why: format!("auto {}", path.display()),
+                dir: path,
+            });
         }
     }
     Err(AsrError::new(format!(
-        "Vosk model not found (need am/final.mdl and conf/model.conf). Looked in {}. Run voice-stack/asr/scripts/fetch-models.sh. No transcript was invented.",
+        "Vosk model not found (need am/final.mdl and conf/model.conf). Looked in {}. Run horbm-poc/scripts/fetch-all-optional.sh. No transcript was invented.",
         tried.join(", ")
     )))
+}
+
+fn kind_of(path: &Path) -> &'static str {
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    if name.contains("lgraph") {
+        "lgraph"
+    } else if name.contains("small") {
+        "small"
+    } else {
+        "custom"
+    }
+}
+
+fn auto_models() -> Vec<(&'static str, PathBuf)> {
+    let mut out = Vec::new();
+    for root in roots() {
+        out.push(("lgraph", root.join(LGRAPH_REL)));
+    }
+    if let Some(data) = horbm_data() {
+        out.push((
+            "lgraph",
+            data.join("asr/vosk-model-en-us-0.22-lgraph"),
+        ));
+    }
+    out.push((
+        "lgraph",
+        PathBuf::from("/mnt/g/galion/work/horbm-poc/data/asr/vosk-model-en-us-0.22-lgraph"),
+    ));
+    for root in roots() {
+        for rel in SMALL_RELS {
+            out.push(("small", root.join(rel)));
+        }
+    }
+    if let Some(data) = horbm_data() {
+        out.push(("small", data.join("asr/vosk-model-small-en-us-0.15")));
+    }
+    out.push((
+        "small",
+        PathBuf::from("/mnt/g/galion/work/horbm-poc/data/asr/vosk-model-small-en-us-0.15"),
+    ));
+    out
+}
+
+fn horbm_data() -> Option<PathBuf> {
+    let raw = std::env::var("HORBM_DATA").ok()?;
+    let raw = raw.trim();
+    if raw.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(raw))
+    }
 }
 
 pub fn find_vosk_lib() -> Option<PathBuf> {
@@ -124,6 +207,18 @@ pub fn cpu_model() -> String {
         }
     }
     "unknown".into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_kind_follows_the_directory_name() {
+        assert_eq!(kind_of(Path::new("vosk-model-en-us-0.22-lgraph")), "lgraph");
+        assert_eq!(kind_of(Path::new("vosk-model-small-en-us-0.15")), "small");
+        assert_eq!(kind_of(Path::new("custom-en")), "custom");
+    }
 }
 
 pub fn env_u32(key: &str, default: u32) -> Result<u32, AsrError> {

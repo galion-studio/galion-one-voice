@@ -1,5 +1,5 @@
 #!/bin/sh
-# Optional bigger CPU Vosk model. Not the default.
+# Optional bigger CPU Vosk model. Used when GALION_VOSK_MODEL is unset.
 #
 # Code: vosk-api / libvosk (https://github.com/alphacep/vosk), Apache-2.0.
 #       Permissive. No weights in that repository.
@@ -8,9 +8,9 @@
 #       Published word error on that page: 7.82 (librispeech), 8.20 (tedlium).
 #       Those figures are Alpha Cephei's, not a measurement from this repo.
 #
-# Unpacked under horbm-poc/data/asr/ (gitignored). The small model
-# vosk-model-small-en-us-0.15 stays the default until GALION_VOSK_MODEL
-# points at this directory.
+# Unpacked under horbm-poc/data/asr/ (gitignored). When GALION_VOSK_MODEL
+# is unset, samantha-local uses this directory if am/final.mdl is here.
+# An explicit GALION_VOSK_MODEL still wins, including the small model.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 DATA="$ROOT/data/asr"
@@ -19,7 +19,7 @@ URL="https://alphacephei.com/vosk/models/vosk-model-en-us-0.22-lgraph.zip"
 mkdir -p "$DATA"
 if [ -f "$MODEL/am/final.mdl" ] && [ -f "$MODEL/conf/model.conf" ]; then
   echo "vosk lgraph ready: $MODEL"
-  echo "GALION_VOSK_MODEL=$MODEL"
+  echo "Leave GALION_VOSK_MODEL unset to use this directory. Set it to keep another model."
   exit 0
 fi
 ZIP="$DATA/vosk-model-en-us-0.22-lgraph.zip"
@@ -31,5 +31,4 @@ if [ ! -f "$MODEL/am/final.mdl" ] || [ ! -f "$MODEL/conf/model.conf" ]; then
   exit 1
 fi
 echo "vosk lgraph ready: $MODEL"
-echo "GALION_VOSK_MODEL=$MODEL"
-echo "Not the default. Leave GALION_VOSK_MODEL on the small model to keep vosk-model-small-en-us-0.15."
+echo "Leave GALION_VOSK_MODEL unset to use this directory. Set it to keep another model."

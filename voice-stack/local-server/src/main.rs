@@ -9,8 +9,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use samantha_local_server::{
-    duplex_factory, knowledge_dir, live_factory_with, load_prefix, load_replies,
-    serve_until_ctrl_c, session_ttl_from_env, HostConfig, HostSession, RefState,
+    duplex_factory, knowledge_dir, live_factory_with, load_prefix_opt, load_replies_opt,
+    serve_until_ctrl_c, session_ttl_from_env, HostConfig, HostSession, OptionalReport, RefState,
 };
 
 fn main() -> ExitCode {
@@ -46,10 +46,11 @@ fn real_main() -> Result<(), String> {
                      Binds 127.0.0.1 or ::1. GALION_VOICE_WS overrides the default when --addr is absent.\n\
                      GALION_SAMANTHA_WS is a deprecated alias and logs one warning.\n\
                      Duplex reads GALION_HORBM_KNOWLEDGE, GALION_VOSK_MODEL, and HORBM_DATA.\n\
-                     GALION_VOSK_MODEL stays the small model unless you point it at another directory.\n\
+                     GALION_VOSK_MODEL selects the recognizer. Unset, a present lgraph model\n\
+                     is used, then the small model. Missing stays off.\n\
                      GALION_EOT_SILENCE_MS is the sentence pause (default 640, clamped to 480-720).\n\
-                     GALION_PREFIX_INDEX is optional. A missing index stays off.\n\
-                     GALION_CONVO_REPLIES is optional. Unset, replies stay off.\n\
+                     GALION_PREFIX_INDEX and GALION_CONVO_REPLIES select those files.\n\
+                     Unset, a present prefix.fst or replies.fst is used. Missing stays off.\n\
                      The duplex mouth is Piper unless --mouth or GALION_DUPLEX_MOUTH says otherwise.\n\
                      This binary is built with rustc 1.100.1.\n\
                      GALION_HORBM_PROFILE=dev or --profile dev loads dev.env. Learn and remember\n\
@@ -123,41 +124,79 @@ fn real_main() -> Result<(), String> {
     let config = HostConfig::resolve_process(cli_dev)?;
     let host = HostSession::boot(config, knowledge_dir())?;
     eprintln!("{}", host.startup_line());
-    let replies = load_replies();
-    let convo_on = replies.is_some();
-    let convo_count = replies
-        .as_ref()
-        .map(|table| table.len() as u64)
-        .unwrap_or(0);
-    if replies.is_some() {
+    let replies = load_replies_opt();
+    if let Some(table) = replies.value.clone() {
         host.mind()
             .lock()
             .unwrap_or_else(|err| err.into_inner())
-            .set_replies(replies);
+            .set_replies(Some(table));
     }
+    let (vosk_model, vosk_why) = match galion_sam_asr::resolve_vosk_model() {
+        Ok(model) => (model.kind, model.why),
+        Err(err) => {
+            let msg = err.to_string();
+            if msg.starts_with("GALION_VOSK_MODEL=") {
+                ("off", msg)
+            } else {
+                (
+                    "off",
+                    "no Vosk model on disk (sh horbm-poc/scripts/fetch-all-optional.sh)".into(),
+                )
+            }
+        }
+    };
+    let cfg = host.config();
+    let optional = OptionalReport {
+        prefix_index: "off",
+        prefix_why: String::new(),
+        convo_replies: replies.on,
+        convo_replies_count: replies
+            .value
+            .as_ref()
+            .map(|table| table.len() as u64)
+            .unwrap_or(0),
+        convo_why: replies.why,
+        vosk_model,
+        vosk_why,
+        remember: if cfg.remember.granted { "on" } else { "off" },
+        remember_why: cfg.remember.source.clone(),
+        learn: if cfg.learn.granted { "on" } else { "off" },
+        learn_why: cfg.learn.source.clone(),
+    };
     let duplex = !half_duplex;
-    let mut prefix_on = false;
     let factory = if duplex {
         let kind = horbm_duplex_poc::parse_mouth(&mouth)?;
         if kind == horbm_duplex_poc::MouthKind::Chimera {
             return Err("duplex mouth is piper or matcha".into());
         }
-        let prefix = load_prefix();
-        prefix_on = prefix.is_some();
+        let prefix = load_prefix_opt();
+        let optional = OptionalReport {
+            prefix_index: prefix.on,
+            prefix_why: prefix.why,
+            ..optional
+        };
         eprintln!(
-            "duplex: on mouth={} prefix={} convo={}",
+            "duplex: on mouth={} prefix={} convo={} vosk={}",
             kind.name(),
-            if prefix_on { "on" } else { "off" },
-            if convo_on { "on" } else { "off" }
+            optional.prefix_index,
+            optional.convo_replies,
+            optional.vosk_model
         );
-        duplex_factory(Arc::clone(&host), kind, prefix)
+        let factory = duplex_factory(Arc::clone(&host), kind, prefix.value);
+        (factory, optional)
     } else {
+        let optional = OptionalReport {
+            prefix_index: "off",
+            prefix_why: "half-duplex does not read the prefix index".into(),
+            ..optional
+        };
         eprintln!(
-            "duplex: off (half-duplex) convo={}",
-            if convo_on { "on" } else { "off" }
+            "duplex: off (half-duplex) convo={} vosk={}",
+            optional.convo_replies, optional.vosk_model
         );
-        live_factory_with(Arc::clone(&host))
+        (live_factory_with(Arc::clone(&host)), optional)
     };
+    let (factory, optional) = factory;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -172,9 +211,7 @@ fn real_main() -> Result<(), String> {
             session_ttl_from_env(),
             host,
             duplex,
-            prefix_on,
-            if convo_on { "on" } else { "off" },
-            convo_count,
+            optional,
         ))
         .map_err(|e| e.to_string())
 }
