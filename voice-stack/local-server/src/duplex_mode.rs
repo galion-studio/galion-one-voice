@@ -4,10 +4,11 @@
 //!
 //! The conversational prefix index, when `GALION_PREFIX_INDEX` points at a
 //! built `prefix.fst`, is read on every partial. It supplies P(end of turn)
-//! and a next-word completion. The completion is a draft query only. The
-//! mouth prerenders a knowledge card, and the spoken line is
-//! [`crate::brain::HorbmMind::turn_heard`]. A miss is `I don't know.`.
-//! Dialogue text from the index is never spoken. A missing index is off.
+//! and a next-word completion. The completion is a draft query only and is
+//! never spoken. `GALION_CONVO_REPLIES` optionally loads partner replies.
+//! The spoken line is [`crate::brain::HorbmMind::turn_heard`]: a strong pack
+//! hit, else a confident knowledge card, else a weaker pack hit, else
+//! exactly `I don't know.`. A missing index stays off.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -114,13 +115,38 @@ pub fn load_prefix() -> Option<Arc<horbm_prefix::PrefixIndex>> {
     match horbm_prefix::PrefixIndex::load(&dir) {
         Ok(index) => {
             eprintln!(
-                "prefix-index: loaded {} (partials only; replies still come from HORBM cards)",
+                "prefix-index: loaded {} (partials only; not a reply table)",
                 dir.join("prefix.fst").display()
             );
             Some(Arc::new(index))
         }
         Err(err) => {
             eprintln!("prefix-index: off ({err})");
+            None
+        }
+    }
+}
+
+/// Reply table from `GALION_CONVO_REPLIES`. Unset or unreadable stays off.
+pub fn load_replies() -> Option<Arc<horbm_prefix::PrefixReplies>> {
+    let raw = std::env::var("GALION_CONVO_REPLIES").unwrap_or_default();
+    let raw = raw.trim();
+    if raw.is_empty() {
+        eprintln!("convo-replies: off (GALION_CONVO_REPLIES not set)");
+        return None;
+    }
+    let dir = horbm_prefix::replies::reply_dir(Path::new(raw));
+    match horbm_prefix::PrefixReplies::load(&dir) {
+        Ok(table) => {
+            eprintln!(
+                "convo-replies: loaded {} utterances from {}",
+                table.len(),
+                dir.display()
+            );
+            Some(Arc::new(table))
+        }
+        Err(err) => {
+            eprintln!("convo-replies: off ({err})");
             None
         }
     }
@@ -183,15 +209,15 @@ impl DuplexPipeline {
             (Some(join), Some(Err(err))) => {
                 eprintln!("duplex: {err}");
                 Self {
-                jobs: None,
-                join: Some(join),
-                err: Some(err),
-                phase: "idle",
-                level: 0.0,
-                ear_name: "silent",
-                mouth_name: mouth.name(),
-                mind,
-                host: Some(host),
+                    jobs: None,
+                    join: Some(join),
+                    err: Some(err),
+                    phase: "idle",
+                    level: 0.0,
+                    ear_name: "silent",
+                    mouth_name: mouth.name(),
+                    mind,
+                    host: Some(host),
                 }
             }
             (Some(join), None) => Self {
@@ -267,8 +293,11 @@ impl DuplexPipeline {
             return Err("duplex-stopped".into());
         };
         let (back_tx, back_rx) = mpsc::channel();
-        jobs.send(Job { kind, back: back_tx })
-            .map_err(|_| "duplex-stopped".to_string())?;
+        jobs.send(Job {
+            kind,
+            back: back_tx,
+        })
+        .map_err(|_| "duplex-stopped".to_string())?;
         recv_tick(&back_rx)
     }
 }
@@ -318,11 +347,7 @@ fn thread_main(
     horbm_duplex_poc::cap_blas_threads();
     let (ear, ear_name) = open_ear();
     let mind = host.mind();
-    let mut duplex = Duplex::new(
-        mouth,
-        ear,
-        horbm_duplex_poc::PrefixIndex::build(Vec::new()),
-    );
+    let mut duplex = Duplex::new(mouth, ear, horbm_duplex_poc::PrefixIndex::build(Vec::new()));
     duplex.set_cut(mouth_kind.cut());
     duplex.set_finish(true);
     let sentence_ms = sentence_pause_ms();
@@ -520,7 +545,10 @@ fn wire_brain(
             .unwrap_or_else(|err| err.into_inner())
             .draft_line(query);
         if let Some((id, _)) = &found {
-            note_draft.lock().unwrap_or_else(|err| err.into_inner()).card = Some(id.clone());
+            note_draft
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .card = Some(id.clone());
         }
         found.map(|(id, text)| DraftCard {
             id,
@@ -531,7 +559,10 @@ fn wire_brain(
     let mind_answer = Arc::clone(&mind);
     let host_answer = Arc::clone(&host);
     duplex.set_answerer(move |heard, _question| {
-        let ear = ear_point.lock().unwrap_or_else(|err| err.into_inner()).take();
+        let ear = ear_point
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take();
         let out = mind_answer
             .lock()
             .unwrap_or_else(|err| err.into_inner())
@@ -643,7 +674,10 @@ fn down_24_to_16(pcm: &[i16]) -> Option<Vec<i16>> {
     if pcm.is_empty() {
         return Some(Vec::new());
     }
-    let input: Vec<f32> = pcm.iter().map(|sample| f32::from(*sample) / 32768.0).collect();
+    let input: Vec<f32> = pcm
+        .iter()
+        .map(|sample| f32::from(*sample) / 32768.0)
+        .collect();
     let output = horbm_duplex_poc::resample_24_to_16(&input).ok()?;
     Some(output.into_iter().map(f32_to_i16).collect())
 }
@@ -652,7 +686,10 @@ fn up_16_to_24(pcm: &[i16]) -> Vec<i16> {
     if pcm.iter().all(|sample| *sample == 0) {
         return Vec::new();
     }
-    let input: Vec<f32> = pcm.iter().map(|sample| f32::from(*sample) / 32768.0).collect();
+    let input: Vec<f32> = pcm
+        .iter()
+        .map(|sample| f32::from(*sample) / 32768.0)
+        .collect();
     match horbm_duplex_poc::resample_16_to_24(&input) {
         Ok(output) => output.into_iter().map(f32_to_i16).collect(),
         Err(_) => Vec::new(),
