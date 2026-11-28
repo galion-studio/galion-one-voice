@@ -439,18 +439,29 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         self.cut = cut;
     }
 
+    /// First piece the mouth may synthesize, then everything after it.
+    ///
+    /// A later sentence stays in the rest. The mouth streams that after the
+    /// first sentence has started, so a card is not one synthesis. An atomic
+    /// line with no later sentence, including the miss, stays one piece.
     fn cut_line(&self, text: &str, atomic: bool) -> (String, String) {
-        match self.cut {
-            SpeechCut::Words2 => first_clause(text, atomic),
+        let text = text.trim();
+        if text.is_empty() {
+            return (String::new(), String::new());
+        }
+        let (sentence, later) = split_sentence(text);
+        let one_piece = atomic && later.is_empty();
+        let (head, tail) = match self.cut {
+            SpeechCut::Words2 => first_clause(&sentence, one_piece),
             SpeechCut::Clause => {
-                let text = text.trim();
-                if atomic || text.is_empty() {
-                    (text.to_string(), String::new())
+                if one_piece {
+                    (sentence, String::new())
                 } else {
-                    m1_mouth::clause_cut(text)
+                    m1_mouth::clause_cut(&sentence)
                 }
             }
-        }
+        };
+        (head, join_rest(&tail, &later))
     }
 
     fn stop_mouth(&mut self) {
@@ -912,35 +923,36 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
                 None => ("unknown".to_string(), MISS.to_string(), true),
             }
         };
-        let (first, rest) = self.cut_line(&gist, atomic);
+        let (opening, opening_rest) = self.cut_line(&gist, atomic);
         let stored = self.prerender.take();
-        let matched = stored.as_ref().is_some_and(|pre| {
-            pre.first == first && (pre.id == id || id.is_empty() || pre.id.is_empty())
-        });
-        let pcm = if matched {
-            let pre = stored.unwrap().pcm;
-            let audible = pre.iter().any(|sample| *sample != 0);
-            if audible {
-                pre
+        let kept = stored
+            .as_ref()
+            .and_then(|pre| kept_prerender(pre, &id, &opening, &opening_rest, &gist));
+        let (first, rest, pcm) = if let Some((first, rest, pcm)) = kept {
+            let audible = pcm.iter().any(|sample| *sample != 0);
+            let pcm = if audible {
+                pcm
             } else if let Some(fresh) = self.mouth.pull_open() {
                 speech_samples(&fresh, self.mouth.first_audio_ms().is_some())
             } else {
-                pre
-            }
+                pcm
+            };
+            (first, rest, pcm)
         } else {
-            let named_mismatch = stored.as_ref().is_some_and(|pre| {
-                !pre.id.is_empty() && !id.is_empty() && pre.id != id
-            });
+            let named_mismatch = stored
+                .as_ref()
+                .is_some_and(|pre| !pre.id.is_empty() && !id.is_empty() && pre.id != id);
             if named_mismatch {
                 self.stop_mouth();
             }
             self.audio_logged = false;
             let chunk = self.mouth.speak_chunk(SpeakChunk {
-                text: &first,
+                text: &opening,
                 index: 0,
                 kind: ChunkKind::Speech,
             });
-            speech_samples(&chunk, self.mouth.first_audio_ms().is_some())
+            let pcm = speech_samples(&chunk, self.mouth.first_audio_ms().is_some());
+            (opening, opening_rest, pcm)
         };
         *out = pcm;
         let gap = self
@@ -1012,6 +1024,93 @@ fn words(text: &str) -> Vec<String> {
         out.push(cur);
     }
     out
+}
+
+/// A prerender of this card, or of its first sentence, is the line to play.
+/// `None` means the mouth must start again. A different id is not reused.
+fn kept_prerender(
+    pre: &Prerender,
+    id: &str,
+    opening: &str,
+    opening_rest: &str,
+    full: &str,
+) -> Option<(String, String, [i16; FRAME_SAMPLES])> {
+    let same_id = pre.id == id || id.is_empty() || pre.id.is_empty();
+    if pre.first == opening && same_id {
+        return Some((opening.to_string(), opening_rest.to_string(), pre.pcm));
+    }
+    // The stored line is this card's first sentence. Play it and stream
+    // what follows. Starting the mouth again would throw that audio away.
+    if pre.id.is_empty() || pre.id != id || pre.id == "unknown" {
+        return None;
+    }
+    let (sentence, later) = split_sentence(full);
+    if sentence == pre.first {
+        return Some((sentence, later, pre.pcm));
+    }
+    None
+}
+
+fn join_rest(tail: &str, later: &str) -> String {
+    let tail = tail.trim();
+    let later = later.trim();
+    match (tail.is_empty(), later.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => tail.to_string(),
+        (true, false) => later.to_string(),
+        (false, false) => format!("{tail} {later}"),
+    }
+}
+
+/// First sentence, then the text after it. A decimal and a short title
+/// such as "Dr." stay in the sentence. No later sentence means the line
+/// is already one piece.
+fn split_sentence(text: &str) -> (String, String) {
+    let text = text.trim();
+    for (index, ch) in text.char_indices() {
+        if !is_sentence_boundary(text, index, ch) {
+            continue;
+        }
+        let end = index + ch.len_utf8();
+        let rest = text[end..].trim_start();
+        if rest.is_empty() {
+            return (text.to_string(), String::new());
+        }
+        return (text[..end].trim().to_string(), rest.to_string());
+    }
+    (text.to_string(), String::new())
+}
+
+fn is_sentence_boundary(text: &str, index: usize, ch: char) -> bool {
+    if !matches!(ch, '.' | '!' | '?') {
+        return false;
+    }
+    let prev = text[..index].chars().next_back();
+    if matches!(prev, Some(p) if p.is_ascii_digit()) {
+        return false;
+    }
+    let next = text[index + ch.len_utf8()..].chars().next();
+    match next {
+        None => true,
+        Some(c) if c.is_whitespace() => ch != '.' || !is_title(word_before(text, index)),
+        _ => false,
+    }
+}
+
+fn word_before(text: &str, index: usize) -> &str {
+    let head = &text[..index];
+    let start = head
+        .rfind(char::is_whitespace)
+        .map(|at| at + head[at..].chars().next().map(|c| c.len_utf8()).unwrap_or(1))
+        .unwrap_or(0);
+    &head[start..]
+}
+
+fn is_title(word: &str) -> bool {
+    matches!(
+        word.to_ascii_lowercase().as_str(),
+        "mr" | "mrs" | "ms" | "dr" | "st" | "prof" | "sr" | "jr" | "vs" | "etc"
+    )
 }
 
 /// Speech samples only. An audible frame before the worker has speech is a
@@ -1621,5 +1720,119 @@ mod tests {
             .events()
             .iter()
             .any(|event| matches!(event, Event::Guess { .. })));
+    }
+
+    /// The card was already spoken as its first sentence. A longer answer
+    /// must play that audio. Starting the mouth again would throw it away
+    /// and synthesize the whole card.
+    #[test]
+    fn a_prerendered_card_sentence_is_not_discarded() {
+        let pcm = quiet_line("where is the kettle");
+        let sentence = "The kettle is hot.";
+        let card = "The kettle is hot. It sits on the stove and whistles loudly.";
+        let mut duplex = Duplex::new(
+            RecMouth::new(),
+            ScriptedPartials::new(vec![(0, "where is the kettle".into())]),
+            PrefixIndex::build(Vec::new()),
+        );
+        duplex.set_cut(SpeechCut::Clause);
+        duplex.set_prefix(|partial| PrefixHint {
+            known: true,
+            p_end: 0.8,
+            yield_early: true,
+            guess: partial.to_string(),
+        });
+        duplex.set_drafter(|_| {
+            Some(DraftCard {
+                id: "kettle".into(),
+                text: sentence.into(),
+                atomic: false,
+            })
+        });
+        duplex.set_answerer(|_heard, _question| AnswerLine {
+            id: "kettle".into(),
+            text: card.into(),
+            atomic: true,
+            speak: true,
+        });
+        let mut spoken = None;
+        for frame in &pcm {
+            let out = duplex.tick(frame).unwrap();
+            if spoken.is_none()
+                && duplex
+                    .events()
+                    .iter()
+                    .any(|event| matches!(event, Event::SpeakStart { .. }))
+            {
+                spoken = Some(out.pcm);
+            }
+        }
+        assert_eq!(duplex.mouth().cancels, 0, "{}", duplex.jsonl());
+        assert_eq!(
+            duplex.mouth().opens,
+            vec![sentence.to_string()],
+            "{}",
+            duplex.jsonl()
+        );
+        let spoken = spoken.expect("the card never started");
+        assert_eq!(
+            spoken[0], 1_000,
+            "the prerender frame was not the one played"
+        );
+        let said: Vec<_> = duplex
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                Event::SpeakStart { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, vec![sentence]);
+    }
+}
+
+#[cfg(test)]
+struct RecMouth {
+    opens: Vec<String>,
+    cancels: u32,
+    gen: i16,
+}
+
+#[cfg(test)]
+impl RecMouth {
+    fn new() -> Self {
+        Self {
+            opens: Vec::new(),
+            cancels: 0,
+            gen: 0,
+        }
+    }
+}
+
+#[cfg(test)]
+impl crate::mouth::Mouth for RecMouth {
+    fn speak_chunk(&mut self, chunk: crate::mouth::SpeakChunk<'_>) -> crate::mouth::MouthChunk {
+        let mut pcm = [0i16; FRAME_SAMPLES];
+        if chunk.kind == crate::mouth::ChunkKind::Speech
+            && chunk.index == 0
+            && !chunk.text.trim().is_empty()
+        {
+            self.gen = self.gen.saturating_add(1);
+            self.opens.push(chunk.text.to_string());
+            pcm[0] = self.gen.saturating_mul(1_000);
+        }
+        crate::mouth::MouthChunk { pcm }
+    }
+
+    fn cancel(&mut self) {
+        self.cancels = self.cancels.saturating_add(1);
+    }
+
+    fn first_audio_ms(&self) -> Option<u64> {
+        Some(1)
+    }
+
+    fn name(&self) -> &str {
+        "rec"
     }
 }
