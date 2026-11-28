@@ -1,0 +1,22 @@
+# Member of the horbm-poc workspace. Not a member of the repository root workspace.
+[package]
+name = "m2-expressive"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT AND BSD-3-Clause"
+description = "HORBM expressive layer: CHIMERA gestures and a FARGAN vocoder stage"
+
+[features]
+default = ["chimera"]
+chimera = ["dep:s1-chimera"]
+# Old noise/sine gestures. Use with --no-default-features.
+fallback-osc = []
+
+[dependencies]
+rubato = "0.16"
+# Same crate the duplex loop uses. BodyFrame.f0_hz is VoiceSource.f0.
+s1-chimera = { path = "../s1-chimera", optional = true }
+
+[build-dependencies]
+cc = "1.1"

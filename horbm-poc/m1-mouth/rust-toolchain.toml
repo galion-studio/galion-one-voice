@@ -1,0 +1,5 @@
+# sherpa-onnx 2.0.3 pulls crates that need edition 2024 (Rust 1.85 or newer).
+# Pinned to the stable S2 measured with, so this crate and that one share a compiler.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"

@@ -1,0 +1,828 @@
+//! One 80 ms tick for the ear and the mouth.
+//!
+//! Order: barge silence (if armed), prosody, partial, prefix guess,
+//! end-of-turn, nod or answer, then the rest of a clause already started.
+//! The conductor this copies is `horbm-duplex` `tick` and
+//! `galion-conductor` `on_speech`: duck at 80 ms, arm silence when the
+//! next frame would pass 200 ms, stop on the frame that starts at 160 ms.
+//! A listed backchannel does not arm that silence.
+
+use crate::backchannel::ListenPolicy;
+use crate::eot::{ListenCue, Scorer, TurnMsg};
+use crate::mouth::{ChunkKind, Mouth, SpeakChunk};
+use crate::partials::Partials;
+use crate::prefix::{first_clause, PrefixIndex, MISS};
+use crate::prosody::Ear;
+use crate::{BARGE_LOCK_MS, DUCK_MS, FRAME_MS, FRAME_SAMPLES};
+
+/// How the first spoken piece is chosen.
+///
+/// [`SpeechCut::Words2`] is the laptop-tested CHIMERA and stub cut.
+/// [`SpeechCut::Clause`] is Matcha and Piper: a comma or a phrase
+/// boundary, about 3 to 5 words, so the first synthesis stays short
+/// without the two-word cut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpeechCut {
+    Words2,
+    Clause,
+}
+
+fn is_backchannel(text: &str) -> bool {
+    crate::backchannel::is_listed_backchannel(text)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    Partial {
+        t_ms: u64,
+        text: String,
+    },
+    Guess {
+        t_ms: u64,
+        id: String,
+        text: String,
+    },
+    Eot {
+        t_ms: u64,
+        text: String,
+        question: bool,
+    },
+    SpeakStart {
+        t_ms: u64,
+        text: String,
+        gap_ms: u64,
+        mouth: String,
+    },
+    FirstAudio {
+        t_ms: u64,
+        mouth: String,
+        first_audio_ms: u64,
+    },
+    Backchannel {
+        t_ms: u64,
+        text: String,
+        after_voiced_ms: u64,
+    },
+    BargeIn {
+        t_ms: u64,
+        stop_ms: u64,
+    },
+}
+
+impl Event {
+    pub fn t_ms(&self) -> u64 {
+        match self {
+            Self::Partial { t_ms, .. }
+            | Self::Guess { t_ms, .. }
+            | Self::Eot { t_ms, .. }
+            | Self::SpeakStart { t_ms, .. }
+            | Self::FirstAudio { t_ms, .. }
+            | Self::Backchannel { t_ms, .. }
+            | Self::BargeIn { t_ms, .. } => *t_ms,
+        }
+    }
+
+    pub fn json(&self) -> String {
+        match self {
+            Self::Partial { t_ms, text } => {
+                format!(
+                    "{{\"t_ms\":{t_ms},\"event\":\"partial\",\"text\":{}}}",
+                    json_str(text)
+                )
+            }
+            Self::Guess { t_ms, id, text } => format!(
+                "{{\"t_ms\":{t_ms},\"event\":\"guess\",\"id\":{},\"text\":{}}}",
+                json_str(id),
+                json_str(text)
+            ),
+            Self::Eot {
+                t_ms,
+                text,
+                question,
+            } => format!(
+                "{{\"t_ms\":{t_ms},\"event\":\"eot\",\"text\":{},\"question\":{question}}}",
+                json_str(text)
+            ),
+            Self::SpeakStart {
+                t_ms,
+                text,
+                gap_ms,
+                mouth,
+            } => format!(
+                "{{\"t_ms\":{t_ms},\"event\":\"speak_start\",\"text\":{},\"gap_ms\":{gap_ms},\"mouth\":{}}}",
+                json_str(text),
+                json_str(mouth)
+            ),
+            Self::FirstAudio {
+                t_ms,
+                mouth,
+                first_audio_ms,
+            } => format!(
+                "{{\"t_ms\":{t_ms},\"event\":\"first_audio\",\"mouth\":{},\"first_audio_ms\":{first_audio_ms}}}",
+                json_str(mouth)
+            ),
+            Self::Backchannel {
+                t_ms,
+                text,
+                after_voiced_ms,
+            } => format!(
+                "{{\"t_ms\":{t_ms},\"event\":\"backchannel\",\"text\":{},\"after_voiced_ms\":{after_voiced_ms}}}",
+                json_str(text)
+            ),
+            Self::BargeIn { t_ms, stop_ms } => {
+                format!("{{\"t_ms\":{t_ms},\"event\":\"barge_in\",\"stop_ms\":{stop_ms}}}")
+            }
+        }
+    }
+}
+
+fn json_str(text: &str) -> String {
+    let mut out = String::from("\"");
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Capture delay: the silent frame is known when it ends, and speech ended
+/// when the last voiced frame ended. Both ends add one frame, so the gap is
+/// the distance between the two frame starts.
+pub fn gap_ms(speak_frame_start: u64, last_voiced_start: u64) -> u64 {
+    let speech_end = last_voiced_start.saturating_add(u64::from(FRAME_MS));
+    let available = speak_frame_start.saturating_add(u64::from(FRAME_MS));
+    available.saturating_sub(speech_end)
+}
+
+pub struct FrameOut {
+    pub t_ms: u64,
+    pub pcm: [i16; FRAME_SAMPLES],
+}
+
+impl FrameOut {
+    pub fn audible(&self) -> bool {
+        self.pcm.iter().any(|sample| *sample != 0)
+    }
+}
+
+struct Prerender {
+    id: String,
+    first: String,
+    pcm: [i16; FRAME_SAMPLES],
+}
+
+struct Talk {
+    rest: String,
+    index: u32,
+    left: u32,
+}
+
+enum Floor {
+    Listen,
+    Talk(Talk),
+}
+
+/// Ear, prefix brain, and mouth on one virtual clock.
+pub struct Duplex<M, P> {
+    mouth: M,
+    partials: P,
+    ear: Ear,
+    scorer: Scorer,
+    cards: PrefixIndex,
+    nods: ListenPolicy,
+    floor: Floor,
+    prerender: Option<Prerender>,
+    guess_id: Option<String>,
+    last_partial: String,
+    answered: String,
+    last_voiced_ms: Option<u64>,
+    was_quiet: bool,
+    overlap_ms: u32,
+    silence_next: bool,
+    onset_ms: Option<u64>,
+    t_ms: u64,
+    /// When set, the remainder runs until the mouth finishes (capped), so a
+    /// WAV can hold the whole reply. The measure gate leaves this off and
+    /// keeps four remainder frames, enough for the barge.
+    finish: bool,
+    cut: SpeechCut,
+    audio_logged: bool,
+    log: Vec<Event>,
+}
+
+impl<M: Mouth, P: Partials> Duplex<M, P> {
+    pub fn new(mouth: M, partials: P, cards: PrefixIndex) -> Self {
+        Self {
+            mouth,
+            partials,
+            ear: Ear::new(),
+            scorer: Scorer::new(),
+            cards,
+            nods: ListenPolicy::new(),
+            floor: Floor::Listen,
+            prerender: None,
+            guess_id: None,
+            last_partial: String::new(),
+            answered: String::new(),
+            last_voiced_ms: None,
+            was_quiet: true,
+            overlap_ms: 0,
+            silence_next: false,
+            onset_ms: None,
+            t_ms: 0,
+            finish: false,
+            cut: SpeechCut::Words2,
+            audio_logged: false,
+            log: Vec::new(),
+        }
+    }
+
+    /// Matcha and Piper pass [`SpeechCut::Clause`]. CHIMERA and the stub
+    /// keep the two-word cut.
+    pub fn set_cut(&mut self, cut: SpeechCut) {
+        self.cut = cut;
+    }
+
+    fn cut_line(&self, text: &str, atomic: bool) -> (String, String) {
+        match self.cut {
+            SpeechCut::Words2 => first_clause(text, atomic),
+            SpeechCut::Clause => {
+                let text = text.trim();
+                if atomic || text.is_empty() {
+                    (text.to_string(), String::new())
+                } else {
+                    m1_mouth::clause_cut(text)
+                }
+            }
+        }
+    }
+
+    fn stop_mouth(&mut self) {
+        self.mouth.cancel();
+        self.audio_logged = false;
+    }
+
+    fn note_audio(&mut self, t_ms: u64) {
+        if self.audio_logged {
+            return;
+        }
+        let Some(ms) = self.mouth.first_audio_ms() else {
+            return;
+        };
+        self.audio_logged = true;
+        let mouth = self.mouth.name().to_string();
+        self.push(Event::FirstAudio {
+            t_ms,
+            mouth,
+            first_audio_ms: ms,
+        });
+    }
+
+    /// Speak the remainder until the mouth is done, or 10 s, whichever is first.
+    pub fn set_finish(&mut self, finish: bool) {
+        self.finish = finish;
+    }
+
+    pub fn talking(&self) -> bool {
+        matches!(self.floor, Floor::Talk(_))
+    }
+
+    /// A reply has started and the remainder budget is spent.
+    pub fn reply_settled(&self) -> bool {
+        let started = self
+            .log
+            .iter()
+            .any(|event| matches!(event, Event::SpeakStart { .. }));
+        started && !self.talking()
+    }
+
+    /// Silence frames after the input, so a short file can still yield
+    /// and the mouth can finish. `cap` is the runaway limit. 125 is 10 s.
+    pub fn follow(&mut self, cap: u32) -> Vec<FrameOut> {
+        let silence = [0i16; FRAME_SAMPLES];
+        let mut outs = Vec::new();
+        for _ in 0..cap {
+            if self.reply_settled() {
+                break;
+            }
+            match self.tick(&silence) {
+                Ok(frame) => outs.push(frame),
+                Err(_) => break,
+            }
+        }
+        outs
+    }
+
+    pub fn t_ms(&self) -> u64 {
+        self.t_ms
+    }
+
+    pub fn events(&self) -> &[Event] {
+        &self.log
+    }
+
+    pub fn jsonl(&self) -> String {
+        let mut out = String::new();
+        for event in &self.log {
+            out.push_str(&event.json());
+            out.push('\n');
+        }
+        out
+    }
+
+    pub fn mouth(&self) -> &M {
+        &self.mouth
+    }
+
+    /// One frame. A short buffer is rejected and the clock does not move.
+    pub fn tick(&mut self, pcm: &[i16]) -> Result<FrameOut, usize> {
+        if pcm.len() != FRAME_SAMPLES {
+            return Err(pcm.len());
+        }
+        let t_ms = self.t_ms;
+        let mut out = [0i16; FRAME_SAMPLES];
+        self.apply_barge(t_ms);
+
+        let cue = self.ear.hear(pcm);
+        let partial = self.partials.push_frame(pcm, t_ms);
+        if partial != self.last_partial {
+            self.last_partial = partial.clone();
+            if !partial.is_empty() {
+                self.push(Event::Partial {
+                    t_ms,
+                    text: partial.clone(),
+                });
+            }
+        }
+        let turn = self.scorer.push(cue, &partial);
+        let listen = self.scorer.listen();
+        if cue.voiced {
+            self.last_voiced_ms = Some(t_ms);
+            self.nods.note_voiced(t_ms);
+            if self.was_quiet && matches!(self.floor, Floor::Listen) {
+                self.answered.clear();
+            }
+        }
+        self.was_quiet = !cue.voiced;
+
+        let talking = matches!(self.floor, Floor::Talk(_));
+        if talking {
+            self.on_talk(t_ms, cue.voiced, &partial, &mut out);
+        } else {
+            self.guess_while_listening(t_ms, &partial);
+            let nodded = self.maybe_nod(t_ms, !cue.voiced, &turn, listen, &mut out);
+            if !nodded {
+                self.maybe_answer(t_ms, &partial, &turn, &mut out);
+            }
+        }
+        self.note_audio(t_ms);
+        self.t_ms = t_ms.saturating_add(u64::from(FRAME_MS));
+        Ok(FrameOut { t_ms, pcm: out })
+    }
+
+    fn push(&mut self, event: Event) {
+        self.log.push(event);
+    }
+
+    fn apply_barge(&mut self, t_ms: u64) {
+        if !self.silence_next {
+            return;
+        }
+        self.stop_mouth();
+        self.floor = Floor::Listen;
+        self.prerender = None;
+        self.guess_id = None;
+        self.silence_next = false;
+        let stop_ms = self
+            .onset_ms
+            .map(|onset| t_ms.saturating_sub(onset))
+            .unwrap_or(0);
+        self.onset_ms = None;
+        self.overlap_ms = 0;
+        self.push(Event::BargeIn { t_ms, stop_ms });
+    }
+
+    fn on_talk(&mut self, t_ms: u64, voiced: bool, partial: &str, out: &mut [i16; FRAME_SAMPLES]) {
+        let interrupt = voiced && !partial.trim().is_empty() && !is_backchannel(partial);
+        if interrupt {
+            if self.onset_ms.is_none() {
+                self.onset_ms = Some(t_ms);
+            }
+            self.overlap_ms = self.overlap_ms.saturating_add(FRAME_MS);
+            if self.overlap_ms.saturating_add(FRAME_MS) > BARGE_LOCK_MS {
+                self.silence_next = true;
+            }
+        } else if !voiced && !self.silence_next {
+            self.overlap_ms = 0;
+            self.onset_ms = None;
+        }
+        let (rest, index, left) = match &self.floor {
+            Floor::Talk(talk) => (talk.rest.clone(), talk.index, talk.left),
+            Floor::Listen => return,
+        };
+        if left == 0 || (index > 0 && !self.mouth.speaking()) {
+            self.floor = Floor::Listen;
+            return;
+        }
+        let mut chunk = self.mouth.speak_chunk(SpeakChunk {
+            text: &rest,
+            index,
+            kind: ChunkKind::Speech,
+        });
+        if self.overlap_ms >= DUCK_MS {
+            for sample in &mut chunk.pcm {
+                *sample /= 2;
+            }
+        }
+        *out = chunk.pcm;
+        if let Floor::Talk(talk) = &mut self.floor {
+            talk.index = talk.index.saturating_add(1);
+            talk.left = talk.left.saturating_sub(1);
+            if talk.left == 0 {
+                self.floor = Floor::Listen;
+            }
+        }
+    }
+
+    fn guess_while_listening(&mut self, t_ms: u64, partial: &str) {
+        if partial.trim().is_empty() {
+            return;
+        }
+        let guessed = self
+            .cards
+            .guess(partial)
+            .map(|card| (card.id.clone(), card.gist.clone(), card.atomic));
+        let guessed = guessed.map(|(id, gist, atomic)| (id, self.cut_line(&gist, atomic).0));
+        match guessed {
+            Some((id, first)) => {
+                if self.guess_id.as_deref() == Some(id.as_str()) {
+                    return;
+                }
+                self.audio_logged = false;
+                let chunk = self.mouth.speak_chunk(SpeakChunk {
+                    text: &first,
+                    index: 0,
+                    kind: ChunkKind::Speech,
+                });
+                self.push(Event::Guess {
+                    t_ms,
+                    id: id.clone(),
+                    text: first.clone(),
+                });
+                self.guess_id = Some(id.clone());
+                self.prerender = Some(Prerender {
+                    id,
+                    first,
+                    pcm: chunk.pcm,
+                });
+            }
+            None => {
+                if self.guess_id.is_some() {
+                    self.stop_mouth();
+                }
+                self.guess_id = None;
+                self.prerender = None;
+            }
+        }
+    }
+
+    fn maybe_nod(
+        &mut self,
+        t_ms: u64,
+        quiet: bool,
+        turn: &TurnMsg,
+        listen: ListenCue,
+        out: &mut [i16; FRAME_SAMPLES],
+    ) -> bool {
+        if !quiet {
+            self.mouth.end_nod();
+        } else if !matches!(turn, TurnMsg::Yield { .. }) {
+            if let Some(chunk) = self.mouth.pull_nod() {
+                *out = chunk.pcm;
+                return true;
+            }
+        }
+        let holding = matches!(turn, TurnMsg::Hold) && matches!(listen, ListenCue::ClauseFall);
+        let Some(text) = self.nods.consider(t_ms, quiet, holding) else {
+            return false;
+        };
+        let after = self
+            .last_voiced_ms
+            .map(|voiced| t_ms.saturating_sub(voiced))
+            .unwrap_or(0);
+        let chunk = self.mouth.speak_chunk(SpeakChunk {
+            text,
+            index: 0,
+            kind: ChunkKind::Backchannel,
+        });
+        *out = chunk.pcm;
+        self.push(Event::Backchannel {
+            t_ms,
+            text: text.to_string(),
+            after_voiced_ms: after,
+        });
+        true
+    }
+
+    fn maybe_answer(
+        &mut self,
+        t_ms: u64,
+        partial: &str,
+        turn: &TurnMsg,
+        out: &mut [i16; FRAME_SAMPLES],
+    ) {
+        self.mouth.end_nod();
+        let TurnMsg::Yield { question } = *turn else {
+            return;
+        };
+        let partial = partial.trim();
+        if partial.is_empty() || partial == self.answered {
+            return;
+        }
+        self.push(Event::Eot {
+            t_ms,
+            text: partial.to_string(),
+            question,
+        });
+        let confirmed = self.cards.confirm(partial);
+        let (id, gist, atomic) = match confirmed {
+            Some(card) => (card.id.clone(), card.gist.clone(), card.atomic),
+            None => (String::new(), MISS.to_string(), true),
+        };
+        let (first, rest) = self.cut_line(&gist, atomic);
+        let stored = self.prerender.take();
+        let matched = stored
+            .as_ref()
+            .is_some_and(|pre| pre.id == id && pre.first == first && !id.is_empty());
+        let pcm = if matched {
+            let pre = stored.unwrap().pcm;
+            let audible = pre.iter().any(|sample| *sample != 0);
+            if audible {
+                pre
+            } else if let Some(fresh) = self.mouth.pull_open() {
+                fresh.pcm
+            } else {
+                pre
+            }
+        } else {
+            if stored.is_some() {
+                self.stop_mouth();
+            }
+            self.audio_logged = false;
+            self.mouth
+                .speak_chunk(SpeakChunk {
+                    text: &first,
+                    index: 0,
+                    kind: ChunkKind::Speech,
+                })
+                .pcm
+        };
+        *out = pcm;
+        let gap = self
+            .last_voiced_ms
+            .map(|voiced| gap_ms(t_ms, voiced))
+            .unwrap_or(0);
+        self.push(Event::SpeakStart {
+            t_ms,
+            text: first,
+            gap_ms: gap,
+            mouth: self.mouth.name().to_string(),
+        });
+        self.answered = partial.to_string();
+        self.guess_id = None;
+        // Four remainder frames are enough for the barge gate. The file path
+        // asks to finish the sentence. Atomic lines, including the miss, are
+        // one chunk. 125 frames is 10 s, the runaway cap.
+        let left = if rest.is_empty() {
+            0
+        } else if self.finish {
+            125
+        } else {
+            4
+        };
+        if left == 0 {
+            self.floor = Floor::Listen;
+        } else {
+            self.floor = Floor::Talk(Talk {
+                rest,
+                index: 1,
+                left,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mouth::StubMouth;
+    use crate::partials::ScriptedPartials;
+    use crate::prefix::PrefixIndex;
+    use crate::prosody::fill_tone;
+
+    fn strong_tail() -> [(f32, i16); 8] {
+        [
+            (240.0, 8_000),
+            (236.0, 8_000),
+            (232.0, 8_000),
+            (228.0, 8_000),
+            (230.0, 8_000),
+            (200.0, 7_000),
+            (175.0, 4_000),
+            (155.0, 2_000),
+        ]
+    }
+
+    fn run(
+        words: &[&str],
+        frames: &[(f32, i16)],
+        silence: usize,
+    ) -> Duplex<StubMouth, ScriptedPartials> {
+        let mut pcm_frames = Vec::new();
+        let mut cues = Vec::new();
+        let mut phase = 0.0f32;
+        for (index, (hz, amp)) in frames.iter().enumerate() {
+            let t = index as u64 * u64::from(FRAME_MS);
+            let shown = ((index / 2) + 1).min(words.len());
+            cues.push((t, words[..shown].join(" ")));
+            let mut frame = [0i16; FRAME_SAMPLES];
+            if *amp > 0 {
+                fill_tone(&mut frame, *hz, *amp, &mut phase);
+            }
+            pcm_frames.push(frame);
+        }
+        for _ in 0..silence {
+            pcm_frames.push([0i16; FRAME_SAMPLES]);
+        }
+        let mut duplex = Duplex::new(
+            StubMouth::new(),
+            ScriptedPartials::new(cues),
+            PrefixIndex::fixture(),
+        );
+        for frame in &pcm_frames {
+            duplex.tick(frame).unwrap();
+        }
+        duplex
+    }
+
+    #[test]
+    fn a_strong_fall_speaks_the_prerendered_clause_one_frame_after_speech() {
+        let duplex = run(&["where", "is", "the", "kettle"], &strong_tail(), 2);
+        let guess = duplex
+            .events()
+            .iter()
+            .find(|event| matches!(event, Event::Guess { .. }))
+            .unwrap();
+        let speak = duplex
+            .events()
+            .iter()
+            .find(|event| matches!(event, Event::SpeakStart { .. }))
+            .unwrap();
+        assert!(guess.t_ms() < speak.t_ms());
+        match speak {
+            Event::SpeakStart { text, gap_ms, .. } => {
+                assert_eq!(text, "The kettle");
+                assert_eq!(*gap_ms, 80);
+            }
+            _ => unreachable!(),
+        }
+        assert!(!duplex
+            .events()
+            .iter()
+            .any(|event| matches!(event, Event::Backchannel { .. })));
+    }
+
+    #[test]
+    fn a_wrong_prefix_is_not_spoken() {
+        let mut frames = strong_tail();
+        let _ = &mut frames;
+        let mut cues_words: Vec<(usize, &str)> = vec![
+            (0, "where"),
+            (2, "where is"),
+            (4, "where is the"),
+            (6, "who won the match"),
+        ];
+        let _ = &mut cues_words;
+        let mut pcm = Vec::new();
+        let mut cues = Vec::new();
+        let mut phase = 0.0f32;
+        for (index, (hz, amp)) in strong_tail().iter().enumerate() {
+            let t = index as u64 * u64::from(FRAME_MS);
+            let text = cues_words
+                .iter()
+                .rev()
+                .find(|(at, _)| *at <= index)
+                .map(|(_, text)| *text)
+                .unwrap();
+            cues.push((t, text.to_string()));
+            let mut frame = [0i16; FRAME_SAMPLES];
+            fill_tone(&mut frame, *hz, *amp, &mut phase);
+            pcm.push(frame);
+        }
+        pcm.push([0i16; FRAME_SAMPLES]);
+        let mut duplex = Duplex::new(
+            StubMouth::new(),
+            ScriptedPartials::new(cues),
+            PrefixIndex::fixture(),
+        );
+        for frame in &pcm {
+            duplex.tick(frame).unwrap();
+        }
+        let spoken: Vec<_> = duplex
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                Event::SpeakStart { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(spoken, vec!["I don't know."]);
+    }
+
+    #[test]
+    fn a_clause_cut_keeps_the_verb_on_the_kettle_line() {
+        let mut pcm_frames = Vec::new();
+        let mut cues = Vec::new();
+        let mut phase = 0.0f32;
+        let words = ["where", "is", "the", "kettle"];
+        for (index, (hz, amp)) in strong_tail().iter().enumerate() {
+            let t = index as u64 * u64::from(FRAME_MS);
+            let shown = ((index / 2) + 1).min(words.len());
+            cues.push((t, words[..shown].join(" ")));
+            let mut frame = [0i16; FRAME_SAMPLES];
+            fill_tone(&mut frame, *hz, *amp, &mut phase);
+            pcm_frames.push(frame);
+        }
+        pcm_frames.push([0i16; FRAME_SAMPLES]);
+        let mut duplex = Duplex::new(
+            StubMouth::new(),
+            ScriptedPartials::new(cues),
+            PrefixIndex::fixture(),
+        );
+        duplex.set_cut(SpeechCut::Clause);
+        for frame in &pcm_frames {
+            duplex.tick(frame).unwrap();
+        }
+        let spoken: Vec<_> = duplex
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                Event::SpeakStart { text, mouth, .. } => Some((text.as_str(), mouth.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(spoken, vec![("The kettle is", "stub")]);
+        assert!(duplex.events().iter().any(|event| matches!(
+            event,
+            Event::FirstAudio {
+                mouth,
+                first_audio_ms: _,
+                ..
+            } if mouth == "stub"
+        )));
+    }
+
+    #[test]
+    fn silence_after_a_voiced_input_still_speaks_the_reply() {
+        let mut pcm = Vec::new();
+        let mut cues = Vec::new();
+        let mut phase = 0.0f32;
+        let words = ["where", "is", "the", "kettle"];
+        for (index, (hz, amp)) in strong_tail().iter().enumerate() {
+            let t = index as u64 * u64::from(FRAME_MS);
+            let shown = ((index / 2) + 1).min(words.len());
+            cues.push((t, words[..shown].join(" ")));
+            let mut frame = [0i16; FRAME_SAMPLES];
+            fill_tone(&mut frame, *hz, *amp, &mut phase);
+            pcm.push(frame);
+        }
+        let mut duplex = Duplex::new(
+            StubMouth::new(),
+            ScriptedPartials::new(cues),
+            PrefixIndex::fixture(),
+        );
+        for frame in &pcm {
+            duplex.tick(frame).unwrap();
+        }
+        assert!(
+            !duplex
+                .events()
+                .iter()
+                .any(|event| matches!(event, Event::SpeakStart { .. })),
+            "the reply started before the input ended"
+        );
+        let rest = duplex.follow(40);
+        assert!(rest.iter().any(|frame| frame.audible()));
+        assert!(duplex
+            .events()
+            .iter()
+            .any(|event| matches!(event, Event::SpeakStart { text, .. } if text == "The kettle")));
+        assert!(duplex.reply_settled());
+    }
+}
