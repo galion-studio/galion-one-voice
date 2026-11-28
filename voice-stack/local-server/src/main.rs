@@ -50,8 +50,8 @@ fn real_main() -> Result<(), String> {
                      An unset model is picked up from weights/asr or horbm-poc/data/asr when that directory is complete.\n\
                      GALION_EOT_SILENCE_MS is the sentence pause (default 640, clamped to 480-720).\n\
                      GALION_PREFIX_INDEX is optional. Unset, a prefix.fst already on disk is loaded.\n\
-                     GALION_CONVO_REPLIES is optional. Unset, replies.fst and replies.pack on disk are loaded.\n\
-                     A missing file stays off. GET /health lists every optional part with on/off and why.\n\
+                     GALION_CONVO_REPLIES is ignored. replies.fst and replies.pack are not loaded and are not spoken.\n\
+                     A missing prefix file stays off. GET /health lists every optional part with on/off and why.\n\
                      The duplex mouth is Piper unless --mouth or GALION_DUPLEX_MOUTH says otherwise.\n\
                      This binary is built with rustc 1.100.1.\n\
                      GALION_HORBM_PROFILE=dev or --profile dev loads dev.env. Learn and remember\n\
@@ -125,18 +125,9 @@ fn real_main() -> Result<(), String> {
     let config = HostConfig::resolve_process(cli_dev)?;
     let host = HostSession::boot(config, knowledge_dir())?;
     eprintln!("{}", host.startup_line());
+    // The reply pack is not a mouth, even when the files are already on disk.
     let replies = load_replies();
-    let convo_count = replies
-        .value
-        .as_ref()
-        .map(|table| table.len() as u64)
-        .unwrap_or(0);
-    if let Some(table) = replies.value {
-        host.mind()
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .set_replies(Some(table));
-    }
+    let convo_count = 0;
     let duplex = !half_duplex;
     let (factory, prefix_gate) = if duplex {
         let kind = horbm_duplex_poc::parse_mouth(&mouth)?;
@@ -155,10 +146,7 @@ fn real_main() -> Result<(), String> {
             prefix.gate,
         )
     } else {
-        eprintln!(
-            "duplex: off (half-duplex) convo={}",
-            replies.gate.state
-        );
+        eprintln!("duplex: off (half-duplex) convo={}", replies.gate.state);
         let gate = optional::Gate {
             state: "off",
             reason: "half-duplex does not load the prefix index".into(),

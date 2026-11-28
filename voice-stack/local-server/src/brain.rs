@@ -2,7 +2,9 @@
 // Copyright (c) 2026 Galion Labs
 //! Local HORBM mind. A turn is [`galion_sam_horbm::CardEngine::turn_with_ear`].
 //! Typed text passes no listener point. A live mic utterance passes that
-//! utterance's point. The brain speaks a retrieval hit. `Idle` is `remember`
+//! utterance's point. The spoken line is a Galion phrasebook hit, else a
+//! card whose title or alias contains a content word, else exactly
+//! `I don't know.` The conversational reply pack is not spoken. `Idle` is `remember`
 //! denied: cards answer, and the clause fixture covers a card miss. A granted
 //! retrieval miss is `I don't know.` until the engine speaks a loaded card.
 //! That card read does not take the retrieval cell lock again. A deep miss
@@ -99,8 +101,8 @@ pub struct HorbmMind {
     /// Gap queue already offered to a turn. The next take returns only a
     /// newer entry, so one miss is logged once.
     seen_gaps: Vec<horbm::Gap>,
-    /// Conversational reply table. `None` when `GALION_CONVO_REPLIES` is unset.
-    replies: Option<Arc<horbm_prefix::PrefixReplies>>,
+    /// Exact Galion lines. Checked before cards. Not the reply pack.
+    phrases: crate::phrasebook::Phrasebook,
 }
 
 impl HorbmMind {
@@ -124,22 +126,8 @@ impl HorbmMind {
             ),
             trace: None,
             seen_gaps: Vec::new(),
-            replies: None,
+            phrases: crate::phrasebook::Phrasebook::bundled(),
         }
-    }
-
-    /// Attach the reply table loaded from `GALION_CONVO_REPLIES`.
-    /// `None` leaves conversational replies off.
-    pub fn set_replies(&mut self, replies: Option<Arc<horbm_prefix::PrefixReplies>>) {
-        self.replies = replies;
-    }
-
-    /// Utterances in the reply table. Zero when it is off.
-    pub fn replies_count(&self) -> u64 {
-        self.replies
-            .as_ref()
-            .map(|table| table.len() as u64)
-            .unwrap_or(0)
     }
 
     pub(crate) fn with_trace(mut self, trace: Arc<EarTrace>) -> Self {
@@ -203,15 +191,24 @@ impl HorbmMind {
         self.engine.knowledge_dir()
     }
 
-    /// Draft card id for an early guess. Read only: no turn, no mood, no
-    /// diary, no log, and no text. The reply still comes from [`Self::turn_heard`].
+    /// Id for an early guess. A phrasebook key, else a card id. Read only:
+    /// no turn, no mood, no diary, no log. The id is non-empty. The reply
+    /// still comes from [`Self::turn_heard`].
     pub fn draft_card_id(&self, guess: &str) -> Option<String> {
+        if let Some(hit) = self.phrases.lookup(guess) {
+            return Some(hit.key);
+        }
         self.engine.draft_card_id(guess)
     }
 
-    /// Knowledge-card line for a duplex prerender. Read only. `None` on a miss.
-    /// The text is the card, never a dialogue completion.
+    /// Line for a duplex prerender. Read only. A phrasebook hit is
+    /// `(key, reply)`. A card hit is `(card id, gist)`. Both ids are
+    /// non-empty. `None` on a miss. The text is that line, never a
+    /// dialogue completion.
     pub fn draft_line(&self, guess: &str) -> Option<(String, String)> {
+        if let Some(hit) = self.phrases.lookup(guess) {
+            return Some((hit.key, hit.reply));
+        }
         self.engine.draft_line(guess)
     }
 
@@ -246,22 +243,16 @@ impl HorbmMind {
 
     /// One spoken line for every answer path.
     ///
-    /// Order: a strong pack hit on a short line, then a confident knowledge
-    /// card, then a weaker pack hit, then exactly `I don't know.`.
+    /// Order: an exact phrasebook line, then a confident knowledge card,
+    /// then exactly `I don't know.`. The reply pack is not consulted.
     fn answer_heard(&mut self, heard: &str, ear: Option<horbm::Heard>) -> Result<TurnOut, String> {
-        if let Some(hit) = self.replies.as_ref().and_then(|table| table.strong(heard)) {
-            return Ok(self.finish(ear, pack_out(&hit.text)));
+        if let Some(hit) = self.phrases.lookup(heard) {
+            return Ok(self.finish(ear, phrase_out(&hit)));
         }
         let mut out = self.from_cards(heard, ear);
         let from_card = out.sources.iter().any(|source| source.starts_with("card:"));
         if from_card && !self.engine.accepts_card(heard) {
             out = miss_keeping(out);
-        }
-        if out.reply.trim() == horbm::UNKNOWN_REPLY {
-            if let Some(hit) = self.replies.as_ref().and_then(|table| table.weak(heard)) {
-                let _ = self.take_gap_for(heard);
-                out = pack_out(&hit.text);
-            }
         }
         Ok(self.finish(ear, out))
     }
@@ -303,15 +294,16 @@ impl HorbmMind {
     }
 }
 
-fn pack_out(reply: &str) -> TurnOut {
-    let (first_clause, rest) = crate::mouth::clause_pair(reply);
+fn phrase_out(hit: &crate::phrasebook::PhraseHit) -> TurnOut {
+    let (first_clause, rest) = crate::mouth::clause_pair(&hit.reply);
+    let source = hit.source();
     TurnOut {
-        reply: reply.to_string(),
+        reply: hit.reply.clone(),
         intent_json: "\"chat\"".into(),
         arm_json: "null".into(),
         propensity: 0.0,
-        evidence: vec!["pack".into()],
-        sources: vec!["pack".into()],
+        evidence: vec![source.clone()],
+        sources: vec![source],
         violations: 0,
         lookup_us: 0,
         took_us: 0,
@@ -609,43 +601,114 @@ mod tests {
     }
 
     #[test]
-    fn a_strong_pack_line_speaks_before_cards_and_a_weak_one_waits() {
-        use horbm_prefix::{Dialogue, ReplyBuilder};
-        let dir = std::env::temp_dir().join(format!("horbm-mind-replies-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let dialogues = vec![Dialogue {
-            dataset: "fixture".into(),
-            id: "1".into(),
-            turns: {
-                let mut turns = Vec::new();
-                for _ in 0..4 {
-                    turns.push("How are you?".into());
-                    turns.push("Doing fine.".into());
-                }
-                for _ in 0..2 {
-                    turns.push("Who won the match?".into());
-                    turns.push("I missed it.".into());
-                }
-                turns
-            },
-        }];
-        ReplyBuilder::build_from_dialogues(&dialogues, &dir).unwrap();
-        let table = std::sync::Arc::new(horbm_prefix::PrefixReplies::load(&dir).unwrap());
+    fn phrasebook_speaks_before_cards_and_a_miss_stays_exact() {
         let knowledge = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("knowledge");
         let mut mind = HorbmMind::open(&knowledge);
-        mind.set_replies(Some(table));
-        let greet = mind.turn("how are you").unwrap();
-        assert_eq!(greet.reply, "Doing fine.");
-        assert_eq!(greet.answer_source(), "pack");
+        let name = mind.turn("what's your name").unwrap();
+        assert_eq!(name.reply, "I'm Galion.");
+        assert_eq!(name.sources, vec!["phrase:what s your name".to_string()]);
+        assert_eq!(name.answer_source(), "phrase");
+        assert!(!name.reply.to_ascii_lowercase().contains("quran"));
+        assert!(name.sources.iter().all(|source| !source.contains("quran")));
+        assert!(name.sources.iter().all(|source| !source.is_empty()));
+        let here = mind.turn("how are you").unwrap();
+        assert_eq!(here.reply, "I'm here.");
+        assert_eq!(here.sources, vec!["phrase:how are you".to_string()]);
+        assert_eq!(here.answer_source(), "phrase");
+        let mishear = mind.turn("where you").unwrap();
+        assert_eq!(mishear.reply, "I'm here.");
+        assert_eq!(mishear.sources, vec!["phrase:where you".to_string()]);
+        let human = mind.turn("am I talking to a human").unwrap();
+        assert_eq!(
+            human.reply,
+            "I'm artificial mind by GalionLabs. Not human, a new kind of mind, first of many."
+        );
+        assert!(human.sources[0].starts_with("phrase:"));
+        assert!(!human.sources[0].is_empty());
         let kettle = mind.turn("where is the kettle").unwrap();
         assert_eq!(kettle.reply, "The kettle is on the stove.");
         assert_eq!(kettle.answer_source(), "card");
-        let weak = mind.turn("who won the match").unwrap();
-        assert_eq!(weak.reply, "I missed it.");
-        assert_eq!(weak.answer_source(), "pack");
+        assert!(kettle.sources.iter().any(|source| source == "card:kettle"));
+        let titled = mind.turn("what is a kettle").unwrap();
+        assert_eq!(titled.reply, "The kettle is on the stove.");
+        assert!(titled.sources.iter().any(|source| source == "card:kettle"));
         let miss = mind.turn("what is the capital of nowhere").unwrap();
         assert_eq!(miss.reply, "I don't know.");
         assert_eq!(miss.answer_source(), "miss");
+        assert!(miss.sources.iter().all(|source| source != "pack"));
+        let draft = mind.draft_line("how are you").unwrap();
+        assert_eq!(draft.0, "how are you");
+        assert_eq!(draft.1, "I'm here.");
+        assert!(!draft.0.is_empty());
+        assert_eq!(
+            mind.draft_card_id("how are you").as_deref(),
+            Some("how are you")
+        );
+    }
+
+    #[test]
+    fn hello_stays_the_card_and_a_body_only_kettle_is_a_miss() {
+        let book = crate::phrasebook::Phrasebook::bundled();
+        assert!(book.lookup("hello").is_none());
+        let knowledge = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("knowledge");
+        let mut plain = HorbmMind::open(&knowledge);
+        assert_eq!(plain.turn("hello").unwrap().reply, "I don't know.");
+
+        let dir = std::env::temp_dir().join(format!(
+            "horbm-mind-hello-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(dir.join("horbm")).unwrap();
+        std::fs::write(
+            dir.join("horbm").join("fixture-hello.json"),
+            r#"{
+  "id": "fixture-hello",
+  "title": "Hi there.",
+  "section": "horbm",
+  "category": "fixture",
+  "summary": "Hi there. How can I help?",
+  "body": "Hi there. How can I help?",
+  "claim_type": "fact",
+  "sources": [{"title": "Galion knowledge fixture", "url": "https://github.com/galion-studio/galion-knowledge", "author": "Galion Labs", "date": "2026-11-18", "accessed": "2026-11-22"}],
+  "evidence_strength": "strong",
+  "said_by": "Galion Labs",
+  "as_of_date": "2026-11-18",
+  "status": "draft",
+  "contested_views": [],
+  "related": [],
+  "aliases": ["hello"]
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("notes.md"),
+            "# Notes\nThe kettle is on the stove.\n",
+        )
+        .unwrap();
+        let mut mind = HorbmMind::open(&dir);
+        let hello = mind.turn("hello").unwrap();
+        assert_eq!(hello.reply, "Hi there. How can I help?");
+        assert!(hello
+            .sources
+            .iter()
+            .any(|source| source == "card:fixture-hello"));
+        assert!(hello
+            .sources
+            .iter()
+            .all(|source| !source.starts_with("phrase:")));
+        assert!(hello.sources.iter().all(|source| source != "pack"));
+        let hi = mind.turn("hi").unwrap();
+        assert_eq!(hi.reply, "Hi. I'm here.");
+        assert_eq!(hi.sources, vec!["phrase:hi".to_string()]);
+        let body = mind.turn("what is a kettle").unwrap();
+        assert_eq!(body.reply, "I don't know.");
+        assert_eq!(body.answer_source(), "miss");
+        assert!(!body.reply.contains("stove"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

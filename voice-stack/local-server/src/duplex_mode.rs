@@ -5,10 +5,10 @@
 //! The conversational prefix index, when `GALION_PREFIX_INDEX` points at a
 //! built `prefix.fst`, is read on every partial. It supplies P(end of turn)
 //! and a next-word completion. The completion is a draft query only and is
-//! never spoken. `GALION_CONVO_REPLIES` optionally loads partner replies.
-//! The spoken line is [`crate::brain::HorbmMind::turn_heard`]: a strong pack
-//! hit, else a confident knowledge card, else a weaker pack hit, else
-//! exactly `I don't know.`. A missing index stays off.
+//! never spoken. `replies.fst` is not loaded. The spoken line is
+//! [`crate::brain::HorbmMind::turn_heard`]: an exact Galion phrasebook line,
+//! else a confident knowledge card, else exactly `I don't know.`.
+//! A missing prefix index stays off.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -82,7 +82,10 @@ impl Note {
 }
 
 enum Kind {
-    Audio { pcm: Vec<i16>, rate: u32 },
+    Audio {
+        pcm: Vec<i16>,
+        rate: u32,
+    },
     /// One finished HTTP take. The shared recognizer must not keep the last line.
     BeginTake,
     EndTake,
@@ -160,42 +163,11 @@ pub fn load_prefix() -> Loaded<Arc<horbm_prefix::PrefixIndex>> {
     }
 }
 
-/// Reply table. Unset, missing, or unreadable stays off.
+/// The reply pack is not a mouth. This does not open `replies.fst`.
 pub fn load_replies() -> Loaded<Arc<horbm_prefix::PrefixReplies>> {
-    let found = crate::optional::find_replies();
-    let Some(path) = found.path.clone() else {
-        eprintln!("convo-replies: off ({})", found.reason);
-        return Loaded {
-            value: None,
-            gate: found,
-        };
-    };
-    let dir = horbm_prefix::replies::reply_dir(&path);
-    match horbm_prefix::PrefixReplies::load(&dir) {
-        Ok(table) => {
-            let reason = format!("loaded {} utterances from {}", table.len(), dir.display());
-            eprintln!("convo-replies: {reason}");
-            Loaded {
-                value: Some(Arc::new(table)),
-                gate: crate::optional::Gate {
-                    state: "on",
-                    reason,
-                    path: Some(dir),
-                },
-            }
-        }
-        Err(err) => {
-            eprintln!("convo-replies: off ({err})");
-            Loaded {
-                value: None,
-                gate: crate::optional::Gate {
-                    state: "off",
-                    reason: err,
-                    path: None,
-                },
-            }
-        }
-    }
+    let gate = crate::optional::find_replies();
+    eprintln!("convo-replies: {}", gate.reason);
+    Loaded { value: None, gate }
 }
 
 fn index_dir(path: &Path) -> PathBuf {

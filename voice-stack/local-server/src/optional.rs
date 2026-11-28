@@ -111,7 +111,7 @@ pub fn library_report(duplex: bool, require_session: bool, voice_ref: &str) -> V
             Err(err) => (false, err.clone(), false, err, false),
         };
     let prefix = Gate::off("not loaded on this entry point");
-    let replies = Gate::off("not loaded on this entry point");
+    let replies = find_replies();
     let vosk = find_vosk();
     let vosk_lib = find_vosk_lib();
     report(&Facts {
@@ -172,7 +172,11 @@ pub fn report(facts: &Facts<'_>) -> Vec<Part> {
             facts.replies.reason.clone()
         },
     ));
-    parts.push(Part::new("vosk", facts.vosk.state, facts.vosk.reason.clone()));
+    parts.push(Part::new(
+        "vosk",
+        facts.vosk.state,
+        facts.vosk.reason.clone(),
+    ));
     parts.push(lgraph_part(facts.vosk));
     parts.push(Part::new(
         "vosk_lib",
@@ -249,7 +253,11 @@ pub fn report(facts: &Facts<'_>) -> Vec<Part> {
     ));
     parts.push(Part::new(
         "voice_ref",
-        if facts.voice_ref == "set" { "on" } else { "off" },
+        if facts.voice_ref == "set" {
+            "on"
+        } else {
+            "off"
+        },
         format!("GALION_VOICE_REF is {}", facts.voice_ref),
     ));
     parts.push(Part::new(
@@ -278,25 +286,21 @@ pub fn find_prefix() -> Gate {
     )
 }
 
+/// Conversational replies stay off. The files are other people's lines
+/// and the built pack mixes non-commercial dialogue. This does not look
+/// for `replies.fst`. `GALION_CONVO_REPLIES` is ignored.
 pub fn find_replies() -> Gate {
-    find_named(
-        "GALION_CONVO_REPLIES",
-        "replies.fst and replies.pack",
-        index_dirs(),
-        |path| replies_dir(path).is_some(),
-        |path| {
-            replies_dir(path)
-                .map(|dir| format!("found {}", dir.display()))
-                .unwrap_or_else(|| format!("found {}", path.display()))
-        },
-    )
+    Gate::off("off (not spoken: other people's lines, NC data)")
 }
 
 pub fn find_vosk() -> Gate {
     if let Some(explicit) = nonempty_var("GALION_VOSK_MODEL") {
         let path = PathBuf::from(&explicit);
         if model_ok(&path) {
-            return Gate::on(path.clone(), format!("GALION_VOSK_MODEL={}", path.display()));
+            return Gate::on(
+                path.clone(),
+                format!("GALION_VOSK_MODEL={}", path.display()),
+            );
         }
         return Gate::off(format!(
             "GALION_VOSK_MODEL={explicit} is missing am/final.mdl or conf/model.conf"
@@ -309,7 +313,10 @@ pub fn find_vosk() -> Gate {
     for path in small_models() {
         tried.push(path.display().to_string());
         if model_ok(&path) {
-            return Gate::on(path.clone(), format!("found small model {}", path.display()));
+            return Gate::on(
+                path.clone(),
+                format!("found small model {}", path.display()),
+            );
         }
     }
     for path in lgraph_models() {
@@ -463,7 +470,13 @@ struct VoiceFiles {
     model: PathBuf,
 }
 
-fn voice_part(name: &'static str, selected: bool, files: &VoiceFiles, mouth: &str, fetch: &str) -> Part {
+fn voice_part(
+    name: &'static str,
+    selected: bool,
+    files: &VoiceFiles,
+    mouth: &str,
+    fetch: &str,
+) -> Part {
     if selected && files.ready {
         return Part::new(name, "on", format!("files at {}", files.model.display()));
     }
@@ -475,16 +488,15 @@ fn voice_part(name: &'static str, selected: bool, files: &VoiceFiles, mouth: &st
         );
     }
     if files.ready {
-        Part::new(
-            name,
-            "off",
-            format!("files present; this mouth is {mouth}"),
-        )
+        Part::new(name, "off", format!("files present; this mouth is {mouth}"))
     } else {
         Part::new(
             name,
             "off",
-            format!("not selected and missing {}; run {fetch}", files.model.display()),
+            format!(
+                "not selected and missing {}; run {fetch}",
+                files.model.display()
+            ),
         )
     }
 }
@@ -539,7 +551,10 @@ fn find_named(
             return Gate::on(path.clone(), why(&path));
         }
     }
-    Gate::off(format!("{var} unset and no {label}. looked in {}", tried.join(", ")))
+    Gate::off(format!(
+        "{var} unset and no {label}. looked in {}",
+        tried.join(", ")
+    ))
 }
 
 fn prefix_file(path: &Path) -> Option<PathBuf> {
@@ -555,15 +570,6 @@ fn prefix_file(path: &Path) -> Option<PathBuf> {
     };
     if fst.is_file() {
         Some(fst)
-    } else {
-        None
-    }
-}
-
-fn replies_dir(path: &Path) -> Option<PathBuf> {
-    let dir = horbm_prefix::replies::reply_dir(path);
-    if dir.join("replies.fst").is_file() && dir.join("replies.pack").is_file() {
-        Some(dir)
     } else {
         None
     }
@@ -640,4 +646,47 @@ fn nonempty_var(key: &str) -> Option<String> {
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conversational_replies_stay_off_even_when_the_files_exist() {
+        let gate = find_replies();
+        assert_eq!(gate.state, "off");
+        assert!(gate.path.is_none());
+        assert_eq!(
+            gate.reason,
+            "off (not spoken: other people's lines, NC data)"
+        );
+        let parts = report(&Facts {
+            duplex: true,
+            mouth: "piper",
+            prefix: &Gate::off("prefix stays a separate piece"),
+            replies: &gate,
+            replies_count: 0,
+            vosk: &Gate::off("not this test"),
+            vosk_lib: &Gate::off("not this test"),
+            learn_on: false,
+            learn_why: "deny",
+            remember_on: false,
+            remember_why: "deny",
+            dev: false,
+            require_session: false,
+            eot_ms: 640,
+            voice_ref: "unset",
+            native_mouth: false,
+        });
+        let convo = parts
+            .iter()
+            .find(|part| part.name == "convo_replies")
+            .unwrap();
+        assert_eq!(convo.state, "off");
+        assert_eq!(
+            convo.reason,
+            "off (not spoken: other people's lines, NC data)"
+        );
+    }
 }
