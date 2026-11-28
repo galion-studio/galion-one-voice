@@ -385,6 +385,7 @@ impl HostSession {
                 "kind": "reply",
                 "turn": turn_id,
                 "text": public_text(&out.reply),
+                "source": out.answer_source(),
                 "sources": out.sources,
             }),
         ));
@@ -1010,6 +1011,9 @@ mod tests {
             lines.iter().filter(|line| line["kind"] == "reply").count(),
             2
         );
+        assert!(lines
+            .iter()
+            .any(|line| line["kind"] == "reply" && line["source"] == "miss"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1025,6 +1029,10 @@ mod tests {
         assert_eq!(
             lines.iter().find(|line| line["kind"] == "reply").unwrap()["text"],
             "The kettle is on the stove."
+        );
+        assert_eq!(
+            lines.iter().find(|line| line["kind"] == "reply").unwrap()["source"],
+            "card"
         );
         let _ = std::fs::remove_dir_all(&root);
     }

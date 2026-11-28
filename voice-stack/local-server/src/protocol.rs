@@ -239,8 +239,9 @@ pub fn inner_json(
 
 pub fn turn_json(turn: &crate::reply::TurnOut) -> String {
     format!(
-        "{{\"schema\":\"{SCHEMA}\",\"type\":\"turn\",\"reply\":\"{}\",\"intent\":{},\"arm\":{},\"propensity\":{},\"evidence\":{},\"sources\":{},\"violations\":{},\"lookup_us\":{},\"took_us\":{},\"mood\":{},\"empathy_e\":{},\"prosody\":{{\"rate\":{},\"energy\":{},\"pitch_st\":{},\"pause_ms\":{}}}}}",
+        "{{\"schema\":\"{SCHEMA}\",\"type\":\"turn\",\"reply\":\"{}\",\"source\":\"{}\",\"intent\":{},\"arm\":{},\"propensity\":{},\"evidence\":{},\"sources\":{},\"violations\":{},\"lookup_us\":{},\"took_us\":{},\"mood\":{},\"empathy_e\":{},\"prosody\":{{\"rate\":{},\"energy\":{},\"pitch_st\":{},\"pause_ms\":{}}}}}",
         escape(&turn.reply),
+        turn.answer_source(),
         json_or_null(&turn.intent_json),
         json_or_null(&turn.arm_json),
         fmt_f32(if turn.propensity.is_finite() { turn.propensity } else { 0.0 }),
