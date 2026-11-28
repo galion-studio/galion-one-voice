@@ -1,0 +1,5 @@
+# CHIMERA (edition 2024, let-chains) needs rustc 1.88 or newer.
+# Pinned to the stable measured on the S2 VM (rustup, 2026-11-28).
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"

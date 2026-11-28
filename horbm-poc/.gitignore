@@ -1,0 +1,7 @@
+/target
+s2-speak/data/
+s2-speak/**/*.wav
+s2-speak/**/*.pcm
+**/*.wav
+**/*.pcm
+**/*.f32

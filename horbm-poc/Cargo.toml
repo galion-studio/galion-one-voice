@@ -1,0 +1,9 @@
+# HORBM proof-of-concept workspace. Not a member of the Galion Voice root workspace.
+[workspace]
+resolver = "2"
+members = ["s2-speak"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
