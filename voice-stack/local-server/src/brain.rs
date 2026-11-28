@@ -4,7 +4,9 @@
 //! Typed text passes no listener point. A live mic utterance passes that
 //! utterance's point. The spoken line is a Galion phrasebook hit, else a
 //! card whose title or alias contains a content word, else exactly
-//! `I don't know.` The conversational reply pack is not spoken. `Idle` is `remember`
+//! `I don't know.` A card's mouth says the first sourced sentence. The full
+//! card stays on [`crate::reply::TurnOut::reply`] for the UI and the turn log.
+//! The conversational reply pack is not spoken. `Idle` is `remember`
 //! denied: cards answer, and the clause fixture covers a card miss. A granted
 //! retrieval miss is `I don't know.` until the engine speaks a loaded card.
 //! That card read does not take the retrieval cell lock again. A deep miss
@@ -202,14 +204,16 @@ impl HorbmMind {
     }
 
     /// Line for a duplex prerender. Read only. A phrasebook hit is
-    /// `(key, reply)`. A card hit is `(card id, gist)`. Both ids are
-    /// non-empty. `None` on a miss. The text is that line, never a
-    /// dialogue completion.
+    /// `(key, reply)`. A card hit is `(card id, first sentence)`. Both ids
+    /// are non-empty. `None` on a miss. The text is that line, never a
+    /// dialogue completion. The turn log still keeps the full card.
     pub fn draft_line(&self, guess: &str) -> Option<(String, String)> {
         if let Some(hit) = self.phrases.lookup(guess) {
             return Some((hit.key, hit.reply));
         }
-        self.engine.draft_line(guess)
+        let (id, gist) = self.engine.draft_line(guess)?;
+        let spoken = speech_text(&gist, &[format!("card:{id}")]);
+        Some((id, spoken))
     }
 
     /// Newest gap whose `heard` equals `heard` trimmed, at most once.
@@ -316,6 +320,75 @@ fn phrase_out(hit: &crate::phrasebook::PhraseHit) -> TurnOut {
         first_clause,
         rest,
     }
+}
+
+/// What the mouth says.
+///
+/// A knowledge card speaks its first sourced sentence. [`TurnOut::reply`]
+/// stays the full card for the UI and the turn log. A phrasebook line and
+/// a miss are spoken whole.
+pub(crate) fn speech_text(reply: &str, sources: &[String]) -> String {
+    let card = sources.iter().any(|source| source.starts_with("card:"));
+    if !card {
+        return reply.to_string();
+    }
+    let sentence = first_sourced_sentence(reply);
+    if sentence.is_empty() {
+        reply.to_string()
+    } else {
+        sentence
+    }
+}
+
+/// First sentence of a sourced card. An abbreviation or a decimal does not
+/// close it. No sentence mark means the whole line is that sentence.
+fn first_sourced_sentence(text: &str) -> String {
+    let text = text.trim();
+    if text.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut word_start = 0usize;
+    for n in 0..chars.len() {
+        let (idx, ch) = chars[n];
+        if ch.is_whitespace() {
+            word_start = idx + ch.len_utf8();
+            continue;
+        }
+        if !matches!(ch, '.' | '!' | '?') {
+            continue;
+        }
+        let mut after = n + 1;
+        while after < chars.len() && matches!(chars[after].1, '"' | '\'' | ')' | ']' | '”' | '’')
+        {
+            after += 1;
+        }
+        let boundary = after == chars.len() || chars[after].1.is_whitespace();
+        if !boundary {
+            continue;
+        }
+        let word = text[word_start..idx].trim();
+        if ch == '.' && holds_sentence(word) {
+            continue;
+        }
+        let end = chars[after - 1].0 + chars[after - 1].1.len_utf8();
+        return text[..end].trim().to_string();
+    }
+    text.to_string()
+}
+
+fn holds_sentence(word: &str) -> bool {
+    let word = word.trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ')' | '[' | ']'));
+    if word.is_empty() {
+        return true;
+    }
+    if word.contains('.') {
+        return true;
+    }
+    matches!(
+        word.to_ascii_lowercase().as_str(),
+        "mr" | "mrs" | "ms" | "dr" | "st" | "jr" | "sr" | "prof" | "vs" | "etc" | "eg" | "ie"
+    )
 }
 
 fn miss_keeping(out: TurnOut) -> TurnOut {
@@ -709,6 +782,129 @@ mod tests {
         assert_eq!(body.reply, "I don't know.");
         assert_eq!(body.answer_source(), "miss");
         assert!(!body.reply.contains("stove"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn who_are_you_speaks_the_identity_line_not_the_how_are_you_card() {
+        let dir = std::env::temp_dir().join(format!(
+            "horbm-mind-identity-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(dir.join("horbm")).unwrap();
+        std::fs::write(
+            dir.join("horbm").join("fixture-how-are-you.json"),
+            r#"{
+  "id": "fixture-how-are-you",
+  "title": "How are you",
+  "section": "horbm",
+  "category": "fixture",
+  "summary": "I am doing well today.",
+  "body": "I am doing well today.",
+  "claim_type": "fact",
+  "sources": [{"title": "Galion knowledge fixture", "url": "https://github.com/galion-studio/galion-knowledge", "author": "Galion Labs", "date": "2026-11-18", "accessed": "2026-11-22"}],
+  "evidence_strength": "strong",
+  "said_by": "Galion Labs",
+  "as_of_date": "2026-11-18",
+  "status": "draft",
+  "contested_views": [],
+  "related": [],
+  "aliases": ["how are you", "you"]
+}
+"#,
+        )
+        .unwrap();
+        let mut mind = HorbmMind::open(&dir);
+        let who = mind.turn("who are you").unwrap();
+        assert_eq!(who.reply, "I'm Galion.");
+        assert_eq!(who.sources, vec!["phrase:who are you".to_string()]);
+        assert_eq!(who.answer_source(), "phrase");
+        assert!(!who.reply.contains("doing well"));
+        let shaped = mind.turn("so who are you anyway").unwrap();
+        assert_eq!(shaped.reply, "I'm Galion.");
+        assert_eq!(shaped.sources, vec!["phrase:who are you".to_string()]);
+        let what = mind.turn("what are you").unwrap();
+        assert_eq!(what.reply, "I'm a voice program, still learning to talk.");
+        assert_eq!(what.sources, vec!["phrase:what are you".to_string()]);
+        assert_eq!(speech_text(&what.reply, &what.sources), what.reply);
+        let here = mind.turn("how are you").unwrap();
+        assert_eq!(here.reply, "I'm here.");
+        assert_eq!(here.answer_source(), "phrase");
+        assert!(!here.reply.contains("doing well"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_long_card_keeps_its_text_and_speech_is_the_first_sentence() {
+        let dir = std::env::temp_dir().join(format!(
+            "horbm-mind-water-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(dir.join("horbm")).unwrap();
+        std::fs::write(
+            dir.join("horbm").join("fixture-water.json"),
+            r#"{
+  "id": "fixture-water",
+  "title": "Water",
+  "section": "horbm",
+  "category": "fixture",
+  "summary": "Water is a liquid. It covers most of the Earth.",
+  "body": "Water is a liquid. It covers most of the Earth. The rest is land.",
+  "claim_type": "fact",
+  "sources": [{"title": "Galion knowledge fixture", "url": "https://github.com/galion-studio/galion-knowledge", "author": "Galion Labs", "date": "2026-11-18", "accessed": "2026-11-22"}],
+  "evidence_strength": "strong",
+  "said_by": "Galion Labs",
+  "as_of_date": "2026-11-18",
+  "status": "draft",
+  "contested_views": [],
+  "related": [],
+  "aliases": ["water"]
+}
+"#,
+        )
+        .unwrap();
+        let mut mind = HorbmMind::open(&dir);
+        let hit = mind.turn("what is water").unwrap();
+        assert!(hit
+            .sources
+            .iter()
+            .any(|source| source == "card:fixture-water"));
+        assert_eq!(hit.answer_source(), "card");
+        assert!(hit.reply.contains("Water is a liquid."));
+        assert!(hit.reply.contains("It covers most of the Earth."));
+        let spoken = speech_text(&hit.reply, &hit.sources);
+        assert_eq!(spoken, "Water is a liquid.");
+        assert_ne!(spoken, hit.reply);
+        assert!(!spoken.contains("Earth"));
+        let draft = mind.draft_line("what is water").unwrap();
+        assert_eq!(draft.0, "fixture-water");
+        assert_eq!(draft.1, "Water is a liquid.");
+        let kettle_line = "The kettle is on the stove.";
+        assert_eq!(
+            speech_text(kettle_line, &["card:kettle".into()]),
+            kettle_line
+        );
+        let human =
+            "I'm artificial mind by GalionLabs. Not human, a new kind of mind, first of many.";
+        assert_eq!(
+            speech_text(human, &["phrase:am i talking to a human".into()]),
+            human
+        );
+        assert_eq!(
+            speech_text(
+                "Dr. Jane found water. More follows.",
+                &["card:water".into()]
+            ),
+            "Dr. Jane found water."
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

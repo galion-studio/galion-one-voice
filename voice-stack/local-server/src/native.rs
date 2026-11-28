@@ -85,7 +85,7 @@ impl TurnBrain for MindBrain {
 fn spoken_from(out: &TurnOut, speak: bool) -> SpokenLine {
     SpokenLine {
         text: if speak {
-            out.reply.clone()
+            crate::brain::speech_text(&out.reply, &out.sources)
         } else {
             String::new()
         },

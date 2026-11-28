@@ -597,10 +597,12 @@ fn wire_brain(
             Ok(out) => {
                 host_answer.on_turn(heard, &out);
                 let id = speak_id(&out.sources, &out.reply);
+                // The log keeps `out.reply` (the full card). The mouth
+                // says the first sourced sentence of a card.
                 let text = if out.reply.trim().is_empty() {
                     horbm::UNKNOWN_REPLY.to_string()
                 } else {
-                    out.reply.clone()
+                    crate::brain::speech_text(&out.reply, &out.sources)
                 };
                 let atomic = out.rest.is_empty() || text == horbm::UNKNOWN_REPLY;
                 *last_turn.lock().unwrap_or_else(|err| err.into_inner()) = Some(out);
@@ -948,8 +950,14 @@ mod tests {
         );
         assert_eq!(speak_id(&["pack".into()], "My name is James"), "");
         assert_eq!(draft_speak_id("how are you", "I'm here."), "how are you");
-        assert_eq!(draft_speak_id("kettle", "The kettle is on the hob."), "kettle");
-        assert_eq!(draft_speak_id("phrase:how are you", "I'm here."), "how are you");
+        assert_eq!(
+            draft_speak_id("kettle", "The kettle is on the hob."),
+            "kettle"
+        );
+        assert_eq!(
+            draft_speak_id("phrase:how are you", "I'm here."),
+            "how are you"
+        );
         assert_eq!(
             draft_speak_id("card:kettle", "The kettle is on the hob."),
             "kettle"
