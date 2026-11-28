@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use samantha_local_server::{
-    duplex_factory, knowledge_dir, live_factory_with, load_prefix, load_replies,
+    duplex_factory, knowledge_dir, live_factory_with, load_prefix, load_replies, optional,
     serve_until_ctrl_c, session_ttl_from_env, HostConfig, HostSession, RefState,
 };
 
@@ -47,9 +47,11 @@ fn real_main() -> Result<(), String> {
                      GALION_SAMANTHA_WS is a deprecated alias and logs one warning.\n\
                      Duplex reads GALION_HORBM_KNOWLEDGE, GALION_VOSK_MODEL, and HORBM_DATA.\n\
                      GALION_VOSK_MODEL stays the small model unless you point it at another directory.\n\
+                     An unset model is picked up from weights/asr or horbm-poc/data/asr when that directory is complete.\n\
                      GALION_EOT_SILENCE_MS is the sentence pause (default 640, clamped to 480-720).\n\
-                     GALION_PREFIX_INDEX is optional. A missing index stays off.\n\
-                     GALION_CONVO_REPLIES is optional. Unset, replies stay off.\n\
+                     GALION_PREFIX_INDEX is optional. Unset, a prefix.fst already on disk is loaded.\n\
+                     GALION_CONVO_REPLIES is optional. Unset, replies.fst and replies.pack on disk are loaded.\n\
+                     A missing file stays off. GET /health lists every optional part with on/off and why.\n\
                      The duplex mouth is Piper unless --mouth or GALION_DUPLEX_MOUTH says otherwise.\n\
                      This binary is built with rustc 1.100.1.\n\
                      GALION_HORBM_PROFILE=dev or --profile dev loads dev.env. Learn and remember\n\
@@ -124,40 +126,66 @@ fn real_main() -> Result<(), String> {
     let host = HostSession::boot(config, knowledge_dir())?;
     eprintln!("{}", host.startup_line());
     let replies = load_replies();
-    let convo_on = replies.is_some();
     let convo_count = replies
+        .value
         .as_ref()
         .map(|table| table.len() as u64)
         .unwrap_or(0);
-    if replies.is_some() {
+    if let Some(table) = replies.value {
         host.mind()
             .lock()
             .unwrap_or_else(|err| err.into_inner())
-            .set_replies(replies);
+            .set_replies(Some(table));
     }
     let duplex = !half_duplex;
-    let mut prefix_on = false;
-    let factory = if duplex {
+    let (factory, prefix_gate) = if duplex {
         let kind = horbm_duplex_poc::parse_mouth(&mouth)?;
         if kind == horbm_duplex_poc::MouthKind::Chimera {
             return Err("duplex mouth is piper or matcha".into());
         }
         let prefix = load_prefix();
-        prefix_on = prefix.is_some();
         eprintln!(
             "duplex: on mouth={} prefix={} convo={}",
             kind.name(),
-            if prefix_on { "on" } else { "off" },
-            if convo_on { "on" } else { "off" }
+            prefix.gate.state,
+            replies.gate.state
         );
-        duplex_factory(Arc::clone(&host), kind, prefix)
+        (
+            duplex_factory(Arc::clone(&host), kind, prefix.value),
+            prefix.gate,
+        )
     } else {
         eprintln!(
             "duplex: off (half-duplex) convo={}",
-            if convo_on { "on" } else { "off" }
+            replies.gate.state
         );
-        live_factory_with(Arc::clone(&host))
+        let gate = optional::Gate {
+            state: "off",
+            reason: "half-duplex does not load the prefix index".into(),
+            path: None,
+        };
+        (live_factory_with(Arc::clone(&host)), gate)
     };
+    let cfg = host.config();
+    let voice_ref = RefState::from_env();
+    let parts = optional::report(&optional::Facts {
+        duplex,
+        mouth: &mouth,
+        prefix: &prefix_gate,
+        replies: &replies.gate,
+        replies_count: convo_count,
+        vosk: &optional::find_vosk(),
+        vosk_lib: &optional::find_vosk_lib(),
+        learn_on: cfg.learn.granted,
+        learn_why: &cfg.learn.source,
+        remember_on: cfg.remember.granted,
+        remember_why: &cfg.remember.source,
+        dev: cfg.dev,
+        require_session,
+        eot_ms: optional::sentence_pause_ms(),
+        voice_ref: voice_ref.as_str(),
+        native_mouth: optional::native_mouth_selected(),
+    });
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -167,13 +195,12 @@ fn real_main() -> Result<(), String> {
             addr,
             ui_dir,
             factory,
-            RefState::from_env(),
+            voice_ref,
             require_session,
             session_ttl_from_env(),
             host,
             duplex,
-            prefix_on,
-            if convo_on { "on" } else { "off" },
+            parts,
             convo_count,
         ))
         .map_err(|e| e.to_string())

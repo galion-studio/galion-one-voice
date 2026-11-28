@@ -112,10 +112,12 @@ pub struct AppState {
     /// `GET /` and `GET /one` stay the Galion One page.
     /// `GET /duplex` serves `duplex.html`. `GET /health` reports `"duplex": true`.
     pub duplex_home: bool,
-    /// `on` when `GALION_PREFIX_INDEX` loaded, otherwise `off`.
+    /// `on` when the prefix index loaded, otherwise `off`.
     pub prefix_index: &'static str,
-    /// `on` when `GALION_CONVO_REPLIES` loaded, otherwise `off`.
+    /// `on` when the conversational reply table loaded, otherwise `off`.
     pub convo_replies: &'static str,
+    /// Every optional part: name, `on` or `off`, and why.
+    pub optional: Vec<crate::optional::Part>,
     /// Utterances in that reply table. Zero when it is off.
     pub convo_replies_count: u64,
 }
@@ -238,8 +240,7 @@ pub async fn start(
         ttl,
         None,
         false,
-        false,
-        "off",
+        crate::optional::library_report(false, require_session, voice_ref.as_str()),
         0,
     )
     .await
@@ -254,8 +255,7 @@ pub(crate) async fn start_bound(
     ttl: Duration,
     host: Option<Arc<crate::host::HostSession>>,
     duplex_home: bool,
-    prefix_on: bool,
-    convo_replies: &'static str,
+    optional: Vec<crate::optional::Part>,
     convo_replies_count: u64,
 ) -> Result<Running, ServeError> {
     let (listener, bound) = bind_listener(addr).await?;
@@ -267,8 +267,7 @@ pub(crate) async fn start_bound(
         ttl,
         ui_dir.clone(),
         duplex_home,
-        prefix_on,
-        convo_replies,
+        optional,
         convo_replies_count,
     );
     let app = router(state, ui_dir);
@@ -299,8 +298,7 @@ pub async fn serve_until_ctrl_c(
     ttl: Duration,
     host: Arc<crate::host::HostSession>,
     duplex_home: bool,
-    prefix_on: bool,
-    convo_replies: &'static str,
+    optional: Vec<crate::optional::Part>,
     convo_replies_count: u64,
 ) -> Result<(), ServeError> {
     let running = start_bound(
@@ -312,8 +310,7 @@ pub async fn serve_until_ctrl_c(
         ttl,
         Some(Arc::clone(&host)),
         duplex_home,
-        prefix_on,
-        convo_replies,
+        optional,
         convo_replies_count,
     )
     .await?;
@@ -380,11 +377,12 @@ fn app_state(
     ttl: Duration,
     ui: PathBuf,
     duplex_home: bool,
-    prefix_on: bool,
-    convo_replies: &'static str,
+    optional: Vec<crate::optional::Part>,
     convo_replies_count: u64,
 ) -> AppState {
     let http_pipe = Arc::new(Mutex::new((factory)()));
+    let prefix_index = part_state(&optional, "prefix_index");
+    let convo_replies = part_state(&optional, "convo_replies");
     AppState {
         bound,
         factory,
@@ -396,10 +394,19 @@ fn app_state(
         http_pipe,
         stage: crate::voice_http::new_stage(),
         duplex_home,
-        prefix_index: if prefix_on { "on" } else { "off" },
-        convo_replies: if convo_replies == "on" { "on" } else { "off" },
+        prefix_index,
+        convo_replies,
+        optional,
         convo_replies_count,
     }
+}
+
+fn part_state(parts: &[crate::optional::Part], name: &str) -> &'static str {
+    parts
+        .iter()
+        .find(|part| part.name == name)
+        .map(|part| part.state)
+        .unwrap_or("off")
 }
 
 fn router(state: AppState, ui_dir: PathBuf) -> Router {
@@ -458,9 +465,20 @@ fn health_json(
     prefix_index: &str,
     convo_replies: &str,
     convo_replies_count: u64,
+    optional: &[crate::optional::Part],
 ) -> String {
     let prefix_index = if prefix_index == "on" { "on" } else { "off" };
     let convo_replies = if convo_replies == "on" { "on" } else { "off" };
+    let optional: Vec<_> = optional
+        .iter()
+        .map(|part| {
+            serde_json::json!({
+                "part": part.name,
+                "state": part.state,
+                "reason": part.reason,
+            })
+        })
+        .collect();
     serde_json::json!({
         "ok": true,
         "schema": SCHEMA,
@@ -470,6 +488,7 @@ fn health_json(
         "prefix_index": prefix_index,
         "convo_replies": convo_replies,
         "convo_replies_count": convo_replies_count,
+        "optional": optional,
         "voice_ref": voice_ref,
         "samantha_ref": voice_ref,
         "vad": info.vad_backend,
@@ -500,6 +519,7 @@ async fn health(State(app): State<AppState>) -> impl IntoResponse {
         app.prefix_index,
         app.convo_replies,
         app.convo_replies_count,
+        &app.optional,
     );
     (
         StatusCode::OK,
@@ -1094,6 +1114,11 @@ mod tests {
             "off",
             "off",
             0,
+            &[crate::optional::Part {
+                name: "prefix_index",
+                state: "off",
+                reason: "not loaded".into(),
+            }],
         );
         assert!(piper.contains("\"mouth\":\"piper\""));
         assert!(piper.contains("\"duplex\":false"));
@@ -1105,6 +1130,9 @@ mod tests {
         assert!(piper.contains("\"ok\":true"));
         assert!(piper.contains("\"convo_replies\":\"off\""));
         assert!(piper.contains("\"convo_replies_count\":0"));
+        assert!(piper.contains("\"part\":\"prefix_index\""));
+        assert!(piper.contains("\"state\":\"off\""));
+        assert!(piper.contains("\"reason\":\"not loaded\""));
         let s711 = health_json(
             "127.0.0.1:7881",
             "set",
@@ -1124,6 +1152,7 @@ mod tests {
             "on",
             "off",
             0,
+            &[],
         );
         assert!(s711.contains("\"duplex\":true"));
         assert!(s711.contains("\"prefix_index\":\"on\""));

@@ -6,11 +6,17 @@
 #
 # Required env (no secrets in this file):
 #   GALION_HORBM_KNOWLEDGE   card directory
-#   GALION_VOSK_MODEL        vosk model directory (am/final.mdl, conf/model.conf)
 # Optional:
-#   GALION_PREFIX_INDEX      prefix.fst or its directory. Missing stays off.
-#   GALION_CONVO_REPLIES     replies.fst, replies.pack, or their directory. Unset stays off.
-#   GALION_VOSK_LIB          libvosk.so
+#   GALION_VOSK_MODEL        vosk model directory (am/final.mdl, conf/model.conf).
+#                            Unset: the server uses a complete small model under
+#                            weights/asr or horbm-poc/data/asr, else lgraph if that
+#                            is the only model on disk.
+#   GALION_PREFIX_INDEX      prefix.fst or its directory. Unset: loaded when
+#                            voice-stack/horbm-prefix/index/prefix.fst (or the
+#                            laptop index dir) is already there.
+#   GALION_CONVO_REPLIES     replies.fst, replies.pack, or their directory.
+#                            Unset: loaded from that same index dir when both files exist.
+#   GALION_VOSK_LIB          libvosk.so. Unset: weights/asr/libvosk, else the name libvosk.so.
 #   HORBM_DATA               piper/matcha files. Default: horbm-poc/data
 #   GALION_DUPLEX_MOUTH      piper (default), matcha, or stub
 #   RUSTUP_HOME              default /opt/galion/rustup
@@ -35,10 +41,6 @@ export PATH="$TOOLCHAIN:$PATH"
 export HORBM_DATA="${HORBM_DATA:-$ROOT/horbm-poc/data}"
 if [ -z "${GALION_HORBM_KNOWLEDGE:-}" ]; then
   echo "run-duplex: set GALION_HORBM_KNOWLEDGE" >&2
-  exit 1
-fi
-if [ -z "${GALION_VOSK_MODEL:-}" ]; then
-  echo "run-duplex: set GALION_VOSK_MODEL" >&2
   exit 1
 fi
 cd "$ROOT"

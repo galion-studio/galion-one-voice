@@ -23,6 +23,7 @@ pub mod audio;
 pub mod bind;
 mod brain;
 mod duplex_mode;
+pub mod optional;
 pub mod env_alias;
 mod host;
 mod live;
@@ -37,7 +38,7 @@ mod voice_http;
 pub use audio::{FRAME_MS, MIC_FRAME_SAMPLES, MIC_RATE, SPEAKER_FRAME_SAMPLES, SPEAKER_RATE};
 pub use bind::{origin_allowed, require_loopback};
 pub use brain::knowledge_dir;
-pub use duplex_mode::{duplex_factory, load_prefix, load_replies};
+pub use duplex_mode::{duplex_factory, load_prefix, load_replies, Loaded};
 pub use horbm_voice::{EarEvent, TickEvent, BARGE_IN_MAX_MS};
 pub use host::{HostConfig, HostSession, HostSources, TurnLog};
 pub use live::{gated_mouth_factory, live_factory, live_factory_with};
@@ -74,8 +75,7 @@ pub async fn start_with_host(
         ttl,
         Some(host),
         false,
-        false,
-        "off",
+        optional::library_report(false, require_session, voice_ref.as_str()),
         0,
     )
     .await

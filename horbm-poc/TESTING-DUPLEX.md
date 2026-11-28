@@ -31,14 +31,18 @@ sh horbm-poc/m1-mouth/scripts/fetch-voice.sh
 
 `GALION_VOSK_MODEL` is the Vosk small-en directory already on the laptop
 (`am/final.mdl` and `conf/model.conf`). That small model stays the
-default. An optional bigger CPU model is `vosk-model-en-us-0.22-lgraph`
+default. When the variable is unset, samantha-local uses a complete
+small model it finds under `weights/asr` or `horbm-poc/data/asr`, and
+uses `vosk-model-en-us-0.22-lgraph` only when the small model is not
+there. An optional bigger CPU model is `vosk-model-en-us-0.22-lgraph`
 (weights Apache-2.0, permissive; libvosk code Apache-2.0, permissive).
 Fetch it with `sh horbm-poc/scripts/fetch-vosk-lgraph.sh` and point
 `GALION_VOSK_MODEL` at the printed directory. Unset it to keep the small
 model. `GALION_PREFIX_INDEX` is
 `/mnt/g/galion/work/horbm-prefix/index/prefix.fst` when that file is
-present. If it is missing, the server logs `prefix-index: off` and
-still runs.
+present. Unset, the server loads `prefix.fst` from that directory or
+from `voice-stack/horbm-prefix/index` when the file is already there.
+If it is missing, the server logs `prefix-index: off` and still runs.
 
 `GALION_EOT_SILENCE_MS` is the sentence pause (default 640, rounded to
 80 ms, clamped to 480–720). A flat line waits that long. A rise or a
@@ -46,8 +50,11 @@ fall still yields at 80 or 160 ms. `?eot=` on the Galion One page is the
 same pause for the on-device cut.
 
 `GALION_CONVO_REPLIES` points at the same index directory (or at
-`replies.fst` / `replies.pack`). Unset logs `convo-replies: off`. The
-reply files are built on the laptop and are not in git.
+`replies.fst` / `replies.pack`). Unset, the server loads that directory
+when both `replies.fst` and `replies.pack` are already there. Otherwise
+it logs `convo-replies: off`. The reply files are built on the laptop
+and are not in git. `GET /health` field `optional` lists each part as
+`on` or `off` with the reason.
 
 ```sh
 export RUSTUP_HOME=/opt/galion/rustup

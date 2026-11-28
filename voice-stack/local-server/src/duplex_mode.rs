@@ -44,6 +44,19 @@ impl Partials for Ear {
             Ear::Silent => String::new(),
         }
     }
+
+    fn finish_utterance(&mut self) -> String {
+        match self {
+            Ear::Vosk(ear) => ear.finish_utterance(),
+            Ear::Silent => String::new(),
+        }
+    }
+
+    fn reset(&mut self) {
+        if let Ear::Vosk(ear) = self {
+            ear.reset();
+        }
+    }
 }
 
 struct Note {
@@ -104,50 +117,83 @@ pub struct DuplexPipeline {
     host: Option<Arc<HostSession>>,
 }
 
-pub fn load_prefix() -> Option<Arc<horbm_prefix::PrefixIndex>> {
-    let raw = std::env::var("GALION_PREFIX_INDEX").unwrap_or_default();
-    let raw = raw.trim();
-    if raw.is_empty() {
-        eprintln!("prefix-index: off (GALION_PREFIX_INDEX not set)");
-        return None;
-    }
-    let dir = index_dir(Path::new(raw));
+/// Loaded index plus the on/off line `/health` prints.
+pub struct Loaded<T> {
+    pub value: Option<T>,
+    pub gate: crate::optional::Gate,
+}
+
+pub fn load_prefix() -> Loaded<Arc<horbm_prefix::PrefixIndex>> {
+    let found = crate::optional::find_prefix();
+    let Some(path) = found.path.clone() else {
+        eprintln!("prefix-index: off ({})", found.reason);
+        return Loaded {
+            value: None,
+            gate: found,
+        };
+    };
+    let dir = index_dir(&path);
     match horbm_prefix::PrefixIndex::load(&dir) {
         Ok(index) => {
-            eprintln!(
-                "prefix-index: loaded {} (partials only; not a reply table)",
-                dir.join("prefix.fst").display()
-            );
-            Some(Arc::new(index))
+            let reason = format!("loaded {}", dir.join("prefix.fst").display());
+            eprintln!("prefix-index: {reason} (partials only; not a reply table)");
+            Loaded {
+                value: Some(Arc::new(index)),
+                gate: crate::optional::Gate {
+                    state: "on",
+                    reason,
+                    path: Some(dir),
+                },
+            }
         }
         Err(err) => {
             eprintln!("prefix-index: off ({err})");
-            None
+            Loaded {
+                value: None,
+                gate: crate::optional::Gate {
+                    state: "off",
+                    reason: err,
+                    path: None,
+                },
+            }
         }
     }
 }
 
-/// Reply table from `GALION_CONVO_REPLIES`. Unset or unreadable stays off.
-pub fn load_replies() -> Option<Arc<horbm_prefix::PrefixReplies>> {
-    let raw = std::env::var("GALION_CONVO_REPLIES").unwrap_or_default();
-    let raw = raw.trim();
-    if raw.is_empty() {
-        eprintln!("convo-replies: off (GALION_CONVO_REPLIES not set)");
-        return None;
-    }
-    let dir = horbm_prefix::replies::reply_dir(Path::new(raw));
+/// Reply table. Unset, missing, or unreadable stays off.
+pub fn load_replies() -> Loaded<Arc<horbm_prefix::PrefixReplies>> {
+    let found = crate::optional::find_replies();
+    let Some(path) = found.path.clone() else {
+        eprintln!("convo-replies: off ({})", found.reason);
+        return Loaded {
+            value: None,
+            gate: found,
+        };
+    };
+    let dir = horbm_prefix::replies::reply_dir(&path);
     match horbm_prefix::PrefixReplies::load(&dir) {
         Ok(table) => {
-            eprintln!(
-                "convo-replies: loaded {} utterances from {}",
-                table.len(),
-                dir.display()
-            );
-            Some(Arc::new(table))
+            let reason = format!("loaded {} utterances from {}", table.len(), dir.display());
+            eprintln!("convo-replies: {reason}");
+            Loaded {
+                value: Some(Arc::new(table)),
+                gate: crate::optional::Gate {
+                    state: "on",
+                    reason,
+                    path: Some(dir),
+                },
+            }
         }
         Err(err) => {
             eprintln!("convo-replies: off ({err})");
-            None
+            Loaded {
+                value: None,
+                gate: crate::optional::Gate {
+                    state: "off",
+                    reason: err,
+                    path: None,
+                },
+            }
         }
     }
 }
@@ -350,7 +396,7 @@ fn thread_main(
     let mut duplex = Duplex::new(mouth, ear, horbm_duplex_poc::PrefixIndex::build(Vec::new()));
     duplex.set_cut(mouth_kind.cut());
     duplex.set_finish(true);
-    let sentence_ms = sentence_pause_ms();
+    let sentence_ms = crate::optional::sentence_pause_ms();
     duplex.set_sentence_ms(sentence_ms);
     eprintln!("duplex: sentence pause {sentence_ms} ms");
     let note = Arc::new(Mutex::new(Note::blank()));
@@ -634,26 +680,15 @@ fn wire_brain(
     });
 }
 
-fn sentence_pause_ms() -> u32 {
-    let raw = std::env::var("GALION_EOT_SILENCE_MS").unwrap_or_default();
-    let parsed: u32 = raw.trim().parse().unwrap_or(horbm_duplex_poc::SENTENCE_PAUSE_MS);
-    let grid = horbm_duplex_poc::FRAME_MS;
-    let snapped = ((parsed.saturating_add(grid / 2)) / grid) * grid;
-    snapped.clamp(480, 720)
-}
-
 fn open_ear() -> (Ear, &'static str) {
-    let Ok(dir) = std::env::var("GALION_VOSK_MODEL") else {
-        eprintln!("duplex: vosk off (GALION_VOSK_MODEL not set)");
+    let model = crate::optional::find_vosk();
+    let Some(dir) = model.path else {
+        eprintln!("duplex: vosk off ({})", model.reason);
         return (Ear::Silent, "silent");
     };
-    if dir.trim().is_empty() {
-        eprintln!("duplex: vosk off (GALION_VOSK_MODEL not set)");
-        return (Ear::Silent, "silent");
-    }
-    let lib = std::env::var("GALION_VOSK_LIB").ok();
-    let lib = lib.as_deref().filter(|path| !path.is_empty());
-    match VoskPartials::open(Path::new(dir.trim()), lib.map(Path::new)) {
+    let lib = crate::optional::find_vosk_lib();
+    eprintln!("duplex: vosk {} ({})", model.state, model.reason);
+    match VoskPartials::open(&dir, lib.path.as_deref()) {
         Ok(ear) => (Ear::Vosk(ear), "vosk"),
         Err(err) => {
             eprintln!("duplex: vosk off ({err})");
