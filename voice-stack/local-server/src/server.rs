@@ -108,7 +108,9 @@ pub struct AppState {
     pub ui: PathBuf,
     pub http_pipe: Arc<Mutex<Box<dyn crate::pipeline::Pipeline>>>,
     pub stage: crate::voice_http::SharedStage,
-    /// When set, `/` is the duplex mic page.
+    /// When set, the in-process mic loop is horbm-poc duplex.
+    /// `GET /` and `GET /one` stay the Galion One page.
+    /// `GET /duplex` serves `duplex.html`. `GET /health` reports `"duplex": true`.
     pub duplex_home: bool,
     /// `on` when `GALION_PREFIX_INDEX` loaded, otherwise `off`.
     pub prefix_index: &'static str,
@@ -404,12 +406,7 @@ fn router(state: AppState, ui_dir: PathBuf) -> Router {
 }
 
 async fn one_page(State(app): State<AppState>) -> Response {
-    let name = if app.duplex_home {
-        "duplex.html"
-    } else {
-        "index.html"
-    };
-    crate::voice_http::html_file(&app.ui.join(name))
+    crate::voice_http::html_file(&app.ui.join("index.html"))
 }
 
 async fn duplex_page(State(app): State<AppState>) -> Response {
@@ -1068,17 +1065,17 @@ mod tests {
                 knowledge_cards: 1506,
                 knowledge_dir: "knowledge".into(),
             },
-            true,
-            "on",
+            false,
+            "off",
         );
         assert!(piper.contains("\"mouth\":\"piper\""));
+        assert!(piper.contains("\"duplex\":false"));
+        assert!(piper.contains("\"prefix_index\":\"off\""));
         assert!(piper.contains("\"mind\":\"horbm\""));
         assert!(piper.contains("\"knowledge_cards\":1506"));
         assert!(piper.contains("\"voice\":\"ljspeech\""));
         assert!(piper.contains("\"clone\":\"cpu-not-realtime\""));
         assert!(piper.contains("\"ok\":true"));
-        assert!(piper.contains("\"duplex\":true"));
-        assert!(piper.contains("\"prefix_index\":\"on\""));
         let s711 = health_json(
             "127.0.0.1:7881",
             "set",
@@ -1097,6 +1094,8 @@ mod tests {
             true,
             "on",
         );
+        assert!(s711.contains("\"duplex\":true"));
+        assert!(s711.contains("\"prefix_index\":\"on\""));
         assert!(s711.contains("\"mouth\":\"s711\""));
         assert!(s711.contains("\"voice\":\"s711\""));
         assert!(s711.contains("\"clone\":\"selected\""));
