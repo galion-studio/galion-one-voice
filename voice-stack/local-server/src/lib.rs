@@ -15,7 +15,10 @@
 //! `TurnOut.first_clause`, then `rest`, on this socket, and no PCM. Unset,
 //! `piper`, or an unknown value keeps today's mouth. The s711 clone is
 //! selected only when the local reference, the local checkpoint, and an
-//! explicit cuda opt-in are all present.
+//! explicit cuda opt-in are all present. The duplex loop, which is the
+//! default, speaks Matcha when those files are under `HORBM_DATA`, else
+//! Piper, else a tone. `GET /health` reports `matcha` as on or off with
+//! `matcha_why`.
 
 #![forbid(unsafe_code)]
 
@@ -77,6 +80,8 @@ pub async fn start_with_host(
         false,
         "off",
         0,
+        "off",
+        "half-duplex",
     )
     .await
 }

@@ -118,6 +118,10 @@ pub struct AppState {
     pub convo_replies: &'static str,
     /// Utterances in that reply table. Zero when it is off.
     pub convo_replies_count: u64,
+    /// `on` when the duplex mouth is Matcha, otherwise `off`.
+    pub matcha: &'static str,
+    /// Why Matcha is on or off. Not a timing measurement.
+    pub matcha_why: &'static str,
 }
 
 #[derive(Clone)]
@@ -241,6 +245,8 @@ pub async fn start(
         false,
         "off",
         0,
+        "off",
+        "half-duplex",
     )
     .await
 }
@@ -257,6 +263,8 @@ pub(crate) async fn start_bound(
     prefix_on: bool,
     convo_replies: &'static str,
     convo_replies_count: u64,
+    matcha: &'static str,
+    matcha_why: &'static str,
 ) -> Result<Running, ServeError> {
     let (listener, bound) = bind_listener(addr).await?;
     let state = app_state(
@@ -270,6 +278,8 @@ pub(crate) async fn start_bound(
         prefix_on,
         convo_replies,
         convo_replies_count,
+        matcha,
+        matcha_why,
     );
     let app = router(state, ui_dir);
     let stop = Arc::new(Notify::new());
@@ -302,6 +312,8 @@ pub async fn serve_until_ctrl_c(
     prefix_on: bool,
     convo_replies: &'static str,
     convo_replies_count: u64,
+    matcha: &'static str,
+    matcha_why: &'static str,
 ) -> Result<(), ServeError> {
     let running = start_bound(
         addr,
@@ -315,6 +327,8 @@ pub async fn serve_until_ctrl_c(
         prefix_on,
         convo_replies,
         convo_replies_count,
+        matcha,
+        matcha_why,
     )
     .await?;
     eprintln!(
@@ -383,6 +397,8 @@ fn app_state(
     prefix_on: bool,
     convo_replies: &'static str,
     convo_replies_count: u64,
+    matcha: &'static str,
+    matcha_why: &'static str,
 ) -> AppState {
     let http_pipe = Arc::new(Mutex::new((factory)()));
     AppState {
@@ -399,6 +415,8 @@ fn app_state(
         prefix_index: if prefix_on { "on" } else { "off" },
         convo_replies: if convo_replies == "on" { "on" } else { "off" },
         convo_replies_count,
+        matcha: if matcha == "on" { "on" } else { "off" },
+        matcha_why,
     }
 }
 
@@ -458,9 +476,12 @@ fn health_json(
     prefix_index: &str,
     convo_replies: &str,
     convo_replies_count: u64,
+    matcha: &str,
+    matcha_why: &str,
 ) -> String {
     let prefix_index = if prefix_index == "on" { "on" } else { "off" };
     let convo_replies = if convo_replies == "on" { "on" } else { "off" };
+    let matcha = if matcha == "on" { "on" } else { "off" };
     serde_json::json!({
         "ok": true,
         "schema": SCHEMA,
@@ -470,6 +491,8 @@ fn health_json(
         "prefix_index": prefix_index,
         "convo_replies": convo_replies,
         "convo_replies_count": convo_replies_count,
+        "matcha": matcha,
+        "matcha_why": matcha_why,
         "voice_ref": voice_ref,
         "samantha_ref": voice_ref,
         "vad": info.vad_backend,
@@ -500,6 +523,8 @@ async fn health(State(app): State<AppState>) -> impl IntoResponse {
         app.prefix_index,
         app.convo_replies,
         app.convo_replies_count,
+        app.matcha,
+        app.matcha_why,
     );
     (
         StatusCode::OK,
@@ -1094,12 +1119,16 @@ mod tests {
             "off",
             "off",
             0,
+            "off",
+            "files missing",
         );
         assert!(piper.contains("\"mouth\":\"piper\""));
         assert!(piper.contains("\"duplex\":false"));
         assert!(piper.contains("\"prefix_index\":\"off\""));
         assert!(piper.contains("\"convo_replies\":\"off\""));
         assert!(piper.contains("\"convo_replies_count\":0"));
+        assert!(piper.contains("\"matcha\":\"off\""));
+        assert!(piper.contains("\"matcha_why\":\"files missing\""));
         assert!(piper.contains("\"mind\":\"horbm\""));
         assert!(piper.contains("\"knowledge_cards\":1506"));
         assert!(piper.contains("\"voice\":\"ljspeech\""));
@@ -1124,7 +1153,11 @@ mod tests {
             "on",
             "off",
             0,
+            "on",
+            "files present",
         );
+        assert!(s711.contains("\"matcha\":\"on\""));
+        assert!(s711.contains("\"matcha_why\":\"files present\""));
         assert!(s711.contains("\"duplex\":true"));
         assert!(s711.contains("\"prefix_index\":\"on\""));
         assert!(s711.contains("\"mouth\":\"s711\""));

@@ -31,7 +31,10 @@ fn real_main() -> Result<(), String> {
         .unwrap_or_else(|| "ui".into());
     let mut cli_dev = false;
     let mut half_duplex = false;
-    let mut mouth = std::env::var("GALION_DUPLEX_MOUTH").unwrap_or_else(|_| "piper".into());
+    let mut mouth_request = std::env::var("GALION_DUPLEX_MOUTH")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
     let mut addr_set = false;
     let mut port: Option<u16> = None;
     let mut args = std::env::args().skip(1);
@@ -40,7 +43,7 @@ fn real_main() -> Result<(), String> {
             "--help" | "-h" => {
                 println!(
                     "samantha-local [--port 7881] [--addr 127.0.0.1:7881] [--ui DIR]\n\
-                     [--mouth piper|matcha|stub] [--half-duplex] [--profile dev]\n\
+                     [--mouth auto|matcha|piper|stub] [--half-duplex] [--profile dev]\n\
                      Default is the duplex mic loop on 127.0.0.1:7881. --half-duplex\n\
                      is the previous half-duplex path. --port sets 127.0.0.1:PORT.\n\
                      Binds 127.0.0.1 or ::1. GALION_VOICE_WS overrides the default when --addr is absent.\n\
@@ -50,7 +53,10 @@ fn real_main() -> Result<(), String> {
                      GALION_EOT_SILENCE_MS is the sentence pause (default 640, clamped to 480-720).\n\
                      GALION_PREFIX_INDEX is optional. A missing index stays off.\n\
                      GALION_CONVO_REPLIES is optional. Unset, replies stay off.\n\
-                     The duplex mouth is Piper unless --mouth or GALION_DUPLEX_MOUTH says otherwise.\n\
+                     The duplex mouth is Matcha when those files are under HORBM_DATA.\n\
+                     Missing Matcha files use Piper when its files are there, else the tone.\n\
+                     --mouth and GALION_DUPLEX_MOUTH override that. auto is the same pick.\n\
+                     chimera is refused. GET /health matcha is on or off, with matcha_why.\n\
                      This binary is built with rustc 1.100.1.\n\
                      GALION_HORBM_PROFILE=dev or --profile dev loads dev.env. Learn and remember\n\
                      then default to grant unless the operator set a value. Outside that profile\n\
@@ -85,9 +91,10 @@ fn real_main() -> Result<(), String> {
                     .ok_or_else(|| "--ui needs a directory".to_string())?;
             }
             "--mouth" => {
-                mouth = args
-                    .next()
-                    .ok_or_else(|| "--mouth needs piper, matcha, or stub".to_string())?;
+                mouth_request = Some(
+                    args.next()
+                        .ok_or_else(|| "--mouth needs auto, matcha, piper, or stub".to_string())?,
+                );
             }
             "--half-duplex" => half_duplex = true,
             "--duplex" => half_duplex = false,
@@ -137,26 +144,29 @@ fn real_main() -> Result<(), String> {
     }
     let duplex = !half_duplex;
     let mut prefix_on = false;
-    let factory = if duplex {
-        let kind = horbm_duplex_poc::parse_mouth(&mouth)?;
-        if kind == horbm_duplex_poc::MouthKind::Chimera {
-            return Err("duplex mouth is piper or matcha".into());
-        }
+    let (factory, matcha, matcha_why) = if duplex {
+        let picked = horbm_duplex_poc::resolve_mouth(mouth_request.as_deref())?;
         let prefix = load_prefix();
         prefix_on = prefix.is_some();
         eprintln!(
-            "duplex: on mouth={} prefix={} convo={}",
-            kind.name(),
+            "duplex: on mouth={} matcha={} ({}) prefix={} convo={}",
+            picked.kind.name(),
+            picked.matcha,
+            picked.why,
             if prefix_on { "on" } else { "off" },
             if convo_on { "on" } else { "off" }
         );
-        duplex_factory(Arc::clone(&host), kind, prefix)
+        (
+            duplex_factory(Arc::clone(&host), picked.kind, prefix),
+            picked.matcha,
+            picked.why,
+        )
     } else {
         eprintln!(
             "duplex: off (half-duplex) convo={}",
             if convo_on { "on" } else { "off" }
         );
-        live_factory_with(Arc::clone(&host))
+        (live_factory_with(Arc::clone(&host)), "off", "half-duplex")
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -175,6 +185,8 @@ fn real_main() -> Result<(), String> {
             prefix_on,
             if convo_on { "on" } else { "off" },
             convo_count,
+            matcha,
+            matcha_why,
         ))
         .map_err(|e| e.to_string())
 }

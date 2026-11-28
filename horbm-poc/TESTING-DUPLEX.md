@@ -5,8 +5,12 @@
 listens until this process starts. The laptop does the swap. Do not start
 a second copy on 7881 while one is already running.
 
-The mouth is Piper unless `GALION_DUPLEX_MOUTH` or `--mouth` is `matcha`
-or `stub`. The brain is `HorbmMind::turn_heard`. A short line with a
+The mouth is Matcha when its files are under `HORBM_DATA` (default
+`horbm-poc/data`). If those files are missing, Piper is used when its
+files are there. If neither is there, the tone speaks and `/health`
+says `"matcha":"off"`. `GALION_DUPLEX_MOUTH` or `--mouth` (`auto`,
+`matcha`, `piper`, `stub`) overrides that. `chimera` is refused.
+The brain is `HorbmMind::turn_heard`. A short line with a
 strong pack hit speaks that reply. Otherwise a confident knowledge card
 speaks. Otherwise a weaker pack hit. A miss is exactly `I don't know.`
 The prefix index is optional. Its next-word text is a draft query and
@@ -24,9 +28,7 @@ export RUSTUP_HOME=/opt/galion/rustup
 export PATH="$RUSTUP_HOME/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin:$PATH"
 cd /mnt/g/galion/work
 export HORBM_DATA=/mnt/g/galion/work/horbm-poc/data
-sh horbm-poc/m1-mouth/scripts/fetch-voice.sh
-# matcha only if you pass --mouth matcha:
-# sh horbm-poc/m1-mouth/scripts/fetch-matcha.sh
+sh horbm-poc/scripts/fetch-all-optional.sh
 ```
 
 `GALION_VOSK_MODEL` is the Vosk small-en directory already on the laptop
@@ -91,8 +93,9 @@ Exit 0 means the process was stopped with Ctrl-C. Exit 1 means the
 toolchain, an env var, or the build failed, or the server returned an error.
 
 `GET http://127.0.0.1:7882/health` includes `"duplex": true` or `false`,
-`"prefix_index": "on"` or `"off"`, and `"convo_replies": "on"` or `"off"`
-with `"convo_replies_count"`.
+`"prefix_index": "on"` or `"off"`, `"convo_replies": "on"` or `"off"`
+with `"convo_replies_count"`, `"mouth"`, `"matcha": "on"` or `"off"`,
+and `"matcha_why"`.
 
 ## Smoke, before the mic
 

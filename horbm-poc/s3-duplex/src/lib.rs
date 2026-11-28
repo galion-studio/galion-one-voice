@@ -34,7 +34,7 @@ pub use mouth::{ChunkKind, Mouth, MouthChunk, SpeakChunk, StubMouth};
 pub use partials::{Partials, ScriptedPartials};
 pub use prefix::{first_clause, fixture_cards, Card, PrefixIndex, MISS, MISS_ID, RANK_MARGIN};
 pub use prosody::Ear;
-pub use select::{open_mouth, parse_mouth, MouthKind};
+pub use select::{open_mouth, parse_mouth, resolve_mouth, MouthKind, ResolvedMouth};
 pub use vosk::VoskPartials;
 pub use wav::{read_wav, write_wav, WavError};
 pub use m2_expressive::{resample_16_to_24, resample_24_to_16};

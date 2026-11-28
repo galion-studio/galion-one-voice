@@ -44,6 +44,19 @@ impl Partials for Ear {
             Ear::Silent => String::new(),
         }
     }
+
+    fn finish_utterance(&mut self) -> String {
+        match self {
+            Ear::Vosk(ear) => ear.finish_utterance(),
+            Ear::Silent => String::new(),
+        }
+    }
+
+    fn reset(&mut self) {
+        if let Ear::Vosk(ear) = self {
+            ear.reset();
+        }
+    }
 }
 
 struct Note {
