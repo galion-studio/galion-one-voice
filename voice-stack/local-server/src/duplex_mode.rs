@@ -284,6 +284,8 @@ fn thread_main(
     duplex.set_finish(true);
     let note = Arc::new(Mutex::new(Note::blank()));
     let last_turn = Arc::new(Mutex::new(None));
+    let ear_point = Arc::new(Mutex::new(None));
+    let mut prosody = horbm_ear::Ear::from_process_env();
     wire_brain(
         &mut duplex,
         Arc::clone(&mind),
@@ -291,6 +293,7 @@ fn thread_main(
         prefix,
         Arc::clone(&note),
         Arc::clone(&last_turn),
+        Arc::clone(&ear_point),
     );
     let (job_tx, job_rx) = mpsc::channel();
     if boot
@@ -305,6 +308,7 @@ fn thread_main(
     let mut carry = Vec::new();
     let mut seen = 0usize;
     let mut phase: &'static str = "idle";
+    let mut reply_open = false;
     while let Ok(job) = job_rx.recv() {
         let out = match job.kind {
             Kind::Stop => {
@@ -343,6 +347,10 @@ fn thread_main(
                             let mut frame = [0i16; FRAME_SAMPLES];
                             frame.copy_from_slice(&carry[..FRAME_SAMPLES]);
                             carry.drain(..FRAME_SAMPLES);
+                            if let Some(point) = listener_point(&mut prosody, &frame) {
+                                *ear_point.lock().unwrap_or_else(|err| err.into_inner()) =
+                                    Some(point);
+                            }
                             let tick = match duplex.tick(&frame) {
                                 Ok(tick) => tick,
                                 Err(_) => break,
@@ -354,14 +362,18 @@ fn thread_main(
                                 phase = phase_after(phase, event);
                                 if let Event::SpeakStart { text, .. } = event {
                                     reply = text.clone();
-                                    if let Some(turn) =
-                                        last_turn.lock().unwrap_or_else(|err| err.into_inner()).clone()
+                                    reply_open = true;
+                                    if let Some(turn) = last_turn
+                                        .lock()
+                                        .unwrap_or_else(|err| err.into_inner())
+                                        .clone()
                                     {
                                         events.push(turn_json(&turn));
                                     }
                                 }
                                 if matches!(event, Event::BargeIn { .. }) {
                                     cut = true;
+                                    reply_open = false;
                                 }
                             }
                             if cut {
@@ -375,6 +387,15 @@ fn thread_main(
                         } else if !pcm24.is_empty() {
                             phase = "speaking";
                         } else if phase == "speaking" && !duplex.talking() {
+                            phase = "listening";
+                        }
+                        if reply_open && !cut && !duplex.talking() && duplex.reply_settled() {
+                            events.push(format!(
+                                "{{\"schema\":\"{}\",\"type\":\"duplex\",\"event\":\"reply_done\",\"t_ms\":{}}}",
+                                protocol::SCHEMA,
+                                duplex.t_ms()
+                            ));
+                            reply_open = false;
                             phase = "listening";
                         }
                         log_note(&host, &note);
@@ -425,6 +446,7 @@ fn wire_brain(
     prefix: Option<Arc<horbm_prefix::PrefixIndex>>,
     note: Arc<Mutex<Note>>,
     last_turn: Arc<Mutex<Option<crate::reply::TurnOut>>>,
+    ear_point: Arc<Mutex<Option<horbm::Heard>>>,
 ) {
     let mind_draft = Arc::clone(&mind);
     let note_draft = Arc::clone(&note);
@@ -445,10 +467,11 @@ fn wire_brain(
     let mind_answer = Arc::clone(&mind);
     let host_answer = Arc::clone(&host);
     duplex.set_answerer(move |heard, _question| {
+        let ear = ear_point.lock().unwrap_or_else(|err| err.into_inner()).take();
         let out = mind_answer
             .lock()
             .unwrap_or_else(|err| err.into_inner())
-            .turn_heard(heard, None);
+            .turn_heard(heard, ear);
         match out {
             Ok(out) => {
                 host_answer.on_turn(heard, &out);
@@ -562,6 +585,21 @@ fn up_16_to_24(pcm: &[i16]) -> Vec<i16> {
         Ok(output) => output.into_iter().map(f32_to_i16).collect(),
         Err(_) => Vec::new(),
     }
+}
+
+fn listener_point(ear: &mut horbm_ear::Ear, pcm: &[i16; FRAME_SAMPLES]) -> Option<horbm::Heard> {
+    let mut frame = [0.0f32; horbm_ear::FRAME_SAMPLES];
+    if frame.len() != pcm.len() {
+        return None;
+    }
+    for (slot, sample) in frame.iter_mut().zip(pcm.iter()) {
+        *slot = f32::from(*sample) / 32768.0;
+    }
+    let horbm_ear::FrameOut::Heard(heard) = ear.push(&frame) else {
+        return None;
+    };
+    let (valence, arousal, strength) = heard.offer.heard_axes()?;
+    horbm::Heard::from_axes(valence, arousal, strength)
 }
 
 fn f32_to_i16(sample: f32) -> i16 {

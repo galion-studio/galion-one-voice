@@ -71,6 +71,24 @@ fn is_backchannel(text: &str) -> bool {
     crate::backchannel::is_listed_backchannel(text)
 }
 
+fn phrase_key(raw: &str) -> String {
+    let mut out = String::new();
+    let mut space = true;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '\'' {
+            out.push(ch.to_ascii_lowercase());
+            space = false;
+        } else if !space {
+            out.push(' ');
+            space = true;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     Partial {
@@ -553,15 +571,23 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         if partial.trim().is_empty() {
             return false;
         }
-        self.prefix_hint.known && self.prefix_hint.yield_early
+        if !self.prefix_hint.known || !self.prefix_hint.yield_early {
+            return false;
+        }
+        let heard = phrase_key(partial);
+        let guess = phrase_key(&self.prefix_hint.guess);
+        // A completion that adds words is not this turn. "how are you"
+        // must not yield as a longer sentence the index invented.
+        if !guess.is_empty() && guess != heard {
+            return false;
+        }
+        heard.split_whitespace().count() >= 2
     }
 
     fn draft_for(&mut self, partial: &str) -> Option<DraftCard> {
-        let query = if self.prefix_hint.guess.is_empty() {
-            partial.to_string()
-        } else {
-            self.prefix_hint.guess.clone()
-        };
+        // The heard partial only. The prefix completion is a timing hint
+        // and must not pick a different card.
+        let query = partial.to_string();
         if let Some(drafter) = self.drafter.as_mut() {
             return drafter(&query);
         }
@@ -666,19 +692,29 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         if partial.is_empty() || partial == self.answered {
             return;
         }
+        let finished = self.partials.finish_utterance();
+        let heard_owned = if finished.trim().is_empty() {
+            partial.to_string()
+        } else {
+            finished
+        };
+        let heard = heard_owned.trim();
+        if heard.is_empty() || heard == self.answered {
+            return;
+        }
         self.push(Event::Eot {
             t_ms,
-            text: partial.to_string(),
+            text: heard.to_string(),
             question,
         });
         let answered = if let Some(answerer) = self.answerer.as_mut() {
-            Some(answerer(partial, question))
+            Some(answerer(heard, question))
         } else {
             None
         };
         let (id, gist, atomic) = if let Some(line) = answered {
             if !line.speak {
-                self.answered = partial.to_string();
+                self.answered = heard.to_string();
                 self.prerender = None;
                 self.guess_id = None;
                 return;
@@ -691,7 +727,7 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
             let atomic = line.atomic || text == MISS;
             (line.id, text, atomic)
         } else {
-            match self.cards.confirm(partial) {
+            match self.cards.confirm(heard) {
                 Some(card) => (card.id.clone(), card.gist.clone(), card.atomic),
                 None => (String::new(), MISS.to_string(), true),
             }
@@ -735,15 +771,17 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
             gap_ms: gap,
             mouth: self.mouth.name().to_string(),
         });
-        self.answered = partial.to_string();
+        self.answered = heard.to_string();
         self.guess_id = None;
         // Four remainder frames are enough for the barge gate. The file path
         // asks to finish the sentence. Atomic lines, including the miss, are
         // one chunk. 125 frames is 10 s, the runaway cap.
-        let left = if rest.is_empty() {
-            0
-        } else if self.finish {
+        // Stay in talk while the mouth still has samples, even when the
+        // line was one clause. That is the window a barge can cancel.
+        let left = if self.finish {
             125
+        } else if rest.is_empty() {
+            0
         } else {
             4
         };
@@ -984,7 +1022,7 @@ mod tests {
             known: true,
             p_end: 0.8,
             yield_early: true,
-            guess: format!("{partial} please visit"),
+            guess: partial.to_string(),
         });
         duplex.set_drafter(|query| {
             if query.contains("kettle") {

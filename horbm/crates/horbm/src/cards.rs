@@ -100,6 +100,10 @@ struct Indexed {
     id: String,
     gist: String,
     n_tokens: usize,
+    /// Normalised title and aliases. An exact phrase match is tried before
+    /// the content-token covering lookup, so a smalltalk line whose words
+    /// are stopwords ("how are you") still hits its card.
+    phrases: Vec<String>,
 }
 
 impl KnowledgeCards {
@@ -195,9 +199,32 @@ impl KnowledgeCards {
                 id: card.id,
                 gist: card.gist,
                 n_tokens,
+                phrases: card.phrases,
             });
         }
         Self { cards, postings }
+    }
+
+    /// Exact title or alias. One card, or none. A tie is not a guess.
+    fn phrase_hit(&self, query: &str) -> Option<CardHit> {
+        let key = phrase_key(query);
+        if key.is_empty() {
+            return None;
+        }
+        let mut found: Option<&Indexed> = None;
+        for card in &self.cards {
+            if !card.phrases.iter().any(|phrase| phrase == &key) {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some(card);
+        }
+        found.map(|card| CardHit {
+            id: card.id.clone(),
+            gist: card.gist.clone(),
+        })
     }
 }
 
@@ -207,6 +234,9 @@ impl CardLookup for KnowledgeCards {
     }
 
     fn lookup(&self, query: &str) -> Option<CardHit> {
+        if let Some(hit) = self.phrase_hit(query) {
+            return Some(hit);
+        }
         let terms = index_tokens(query);
         if terms.is_empty() {
             return None;
@@ -294,6 +324,8 @@ struct Parsed {
     gist: String,
     origin: String,
     hay: String,
+    /// Normalised title and aliases. Exact match, not the stopword index.
+    phrases: Vec<String>,
     /// `research_only` or `not_for` contains `answer`. Not an answer card.
     blocks_answer: bool,
 }
@@ -667,13 +699,48 @@ fn one_card(value: &Value, file: &RawFile, check_name: bool) -> Result<Option<Pa
     }
     let research_only = matches!(obj.get("research_only"), Some(Value::Bool(true)));
     let not_for = string_list(obj.get("not_for"));
+    let mut phrases = Vec::new();
+    push_phrase(&mut phrases, &title);
+    for alias in &aliases {
+        push_phrase(&mut phrases, alias);
+    }
     Ok(Some(Parsed {
         id,
         gist,
         origin: file.rel.clone(),
         hay,
+        phrases,
         blocks_answer: blocks_answer(research_only, &not_for),
     }))
+}
+
+fn push_phrase(out: &mut Vec<String>, raw: &str) {
+    let key = phrase_key(raw);
+    if key.is_empty() || out.iter().any(|have| have == &key) {
+        return;
+    }
+    out.push(key);
+}
+
+/// Lowercase, punctuation to spaces, spaces collapsed. Not the stopword list.
+fn phrase_key(raw: &str) -> String {
+    let mut out = String::new();
+    let mut space = true;
+    for ch in raw.chars() {
+        if ch.is_alphanumeric() {
+            for lower in ch.to_lowercase() {
+                out.push(lower);
+            }
+            space = false;
+        } else if !space {
+            out.push(' ');
+            space = true;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
 }
 
 fn resolve_section(obj: &serde_json::Map<String, Value>, path: &str) -> Option<String> {

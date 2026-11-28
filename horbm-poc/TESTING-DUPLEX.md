@@ -51,11 +51,16 @@ sh horbm-poc/scripts/run-duplex.sh
 Exit 0 means the process was stopped with Ctrl-C. Exit 1 means the
 toolchain, an env var, or the build failed, or the server returned an error.
 
+`GET http://127.0.0.1:7881/health` includes `"duplex": true` or `false`
+and `"prefix_index": "on"` or `"off"`.
+
 ## Smoke, before the mic
 
 Use a local 16-bit WAV. The script does not commit it. It prints
 `first_audio_ms`, `gap_ms`, and `barge_ms`. A missing event is
 `not measured`. Those three values are the duplex log, not a new timer.
+The script stops on `reply_done`, on `barge_in` when `--barge` is set, or
+after 15 seconds. It does not wait for the socket to go quiet.
 
 ```sh
 python3 horbm-poc/scripts/smoke-duplex.py /path/to/utterance.wav --port 7881

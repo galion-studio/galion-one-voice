@@ -119,16 +119,18 @@ fn real_main() -> Result<(), String> {
     let host = HostSession::boot(config, knowledge_dir())?;
     eprintln!("{}", host.startup_line());
     let duplex = !half_duplex;
+    let mut prefix_on = false;
     let factory = if duplex {
         let kind = horbm_duplex_poc::parse_mouth(&mouth)?;
         if kind == horbm_duplex_poc::MouthKind::Chimera {
             return Err("duplex mouth is piper or matcha".into());
         }
         let prefix = load_prefix();
+        prefix_on = prefix.is_some();
         eprintln!(
             "duplex: on mouth={} prefix={}",
             kind.name(),
-            if prefix.is_some() { "on" } else { "off" }
+            if prefix_on { "on" } else { "off" }
         );
         duplex_factory(Arc::clone(&host), kind, prefix)
     } else {
@@ -149,6 +151,7 @@ fn real_main() -> Result<(), String> {
             session_ttl_from_env(),
             host,
             duplex,
+            prefix_on,
         ))
         .map_err(|e| e.to_string())
 }

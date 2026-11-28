@@ -2,7 +2,8 @@
 """Feed a WAV through the duplex websocket and print the measured fields.
 
 Does not bind a port and does not invent a number. A field that did not
-arrive is printed as "not measured".
+arrive is printed as "not measured". Mood frames every 80 ms are ignored.
+The run ends on reply_done, on barge_in when --barge is set, or at 15 s.
 
 Usage:
   smoke-duplex.py WAV [--port 7881] [--barge WAV]
@@ -21,6 +22,7 @@ import os
 import socket
 import struct
 import sys
+import time
 import wave
 
 
@@ -164,11 +166,34 @@ def main():
     gap = None
     barge_ms = None
     speak = False
+    reply_done = False
     seq = 0
-    sock.settimeout(0.2)
+    sock.settimeout(0.05)
+    deadline = time.monotonic() + 15.0
+    pending = chunks(samples) + chunks([0] * (FRAME * 8))
+    barge_frames = chunks(barge) if barge else []
+    barge_sent = False
 
-    def drain():
-        nonlocal first_audio, gap, barge_ms, speak
+    def take_text(payload):
+        nonlocal first_audio, gap, barge_ms, speak, reply_done
+        try:
+            event = json.loads(payload.decode())
+        except json.JSONDecodeError:
+            return
+        if event.get("type") != "duplex":
+            return
+        name = event.get("event")
+        if name == "first_audio" and first_audio is None:
+            first_audio = event.get("first_audio_ms")
+        if name == "speak_start" and gap is None:
+            gap = event.get("gap_ms")
+            speak = True
+        if name == "barge_in" and barge_ms is None:
+            barge_ms = event.get("stop_ms")
+        if name == "reply_done":
+            reply_done = True
+
+    def pump():
         while True:
             try:
                 msg = ws_recv(sock)
@@ -177,37 +202,28 @@ def main():
             if msg is None:
                 return
             opcode, payload = msg
-            if opcode != 1:
-                continue
-            try:
-                event = json.loads(payload.decode())
-            except json.JSONDecodeError:
-                continue
-            if event.get("type") != "duplex":
-                continue
-            name = event.get("event")
-            if name == "first_audio" and first_audio is None:
-                first_audio = event.get("first_audio_ms")
-            if name == "speak_start" and gap is None:
-                gap = event.get("gap_ms")
-                speak = True
-            if name == "barge_in" and barge_ms is None:
-                barge_ms = event.get("stop_ms")
+            if opcode == 1:
+                take_text(payload)
 
-    def send_samples(block):
-        nonlocal seq
-        for frame in chunks(block):
+    while time.monotonic() < deadline:
+        if pending and not (barge and speak and not barge_sent):
             seq += 1
-            ws_send(sock, 2, pcm_frame(frame, seq))
-            drain()
-
-    send_samples(samples)
-    send_samples([0] * (FRAME * 15))
-    if barge and speak:
-        send_samples(barge)
-        send_samples([0] * (FRAME * 4))
-    sock.settimeout(1.0)
-    drain()
+            ws_send(sock, 2, pcm_frame(pending.pop(0), seq))
+        elif barge and speak and not barge_sent:
+            for frame in barge_frames:
+                seq += 1
+                ws_send(sock, 2, pcm_frame(frame, seq))
+                pump()
+            barge_sent = True
+        else:
+            time.sleep(0.02)
+        pump()
+        if barge and barge_sent and barge_ms is not None:
+            break
+        if not barge and reply_done:
+            break
+        if not pending and not barge and reply_done:
+            break
     sock.close()
 
     def show(name, value):

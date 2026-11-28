@@ -110,6 +110,8 @@ pub struct AppState {
     pub stage: crate::voice_http::SharedStage,
     /// When set, `/` is the duplex mic page.
     pub duplex_home: bool,
+    /// `on` when `GALION_PREFIX_INDEX` loaded, otherwise `off`.
+    pub prefix_index: &'static str,
 }
 
 #[derive(Clone)]
@@ -230,6 +232,7 @@ pub async fn start(
         ttl,
         None,
         false,
+        false,
     )
     .await
 }
@@ -243,6 +246,7 @@ pub(crate) async fn start_bound(
     ttl: Duration,
     host: Option<Arc<crate::host::HostSession>>,
     duplex_home: bool,
+    prefix_on: bool,
 ) -> Result<Running, ServeError> {
     let (listener, bound) = bind_listener(addr).await?;
     let state = app_state(
@@ -253,6 +257,7 @@ pub(crate) async fn start_bound(
         ttl,
         ui_dir.clone(),
         duplex_home,
+        prefix_on,
     );
     let app = router(state, ui_dir);
     let stop = Arc::new(Notify::new());
@@ -282,6 +287,7 @@ pub async fn serve_until_ctrl_c(
     ttl: Duration,
     host: Arc<crate::host::HostSession>,
     duplex_home: bool,
+    prefix_on: bool,
 ) -> Result<(), ServeError> {
     let running = start_bound(
         addr,
@@ -292,6 +298,7 @@ pub async fn serve_until_ctrl_c(
         ttl,
         Some(Arc::clone(&host)),
         duplex_home,
+        prefix_on,
     )
     .await?;
     eprintln!(
@@ -357,6 +364,7 @@ fn app_state(
     ttl: Duration,
     ui: PathBuf,
     duplex_home: bool,
+    prefix_on: bool,
 ) -> AppState {
     let http_pipe = Arc::new(Mutex::new((factory)()));
     AppState {
@@ -370,6 +378,7 @@ fn app_state(
         http_pipe,
         stage: crate::voice_http::new_stage(),
         duplex_home,
+        prefix_index: if prefix_on { "on" } else { "off" },
     }
 }
 
@@ -426,12 +435,21 @@ async fn favicon() -> impl IntoResponse {
     )
 }
 
-fn health_json(bound: &str, voice_ref: &str, info: &crate::pipeline::PipeInfo) -> String {
+fn health_json(
+    bound: &str,
+    voice_ref: &str,
+    info: &crate::pipeline::PipeInfo,
+    duplex: bool,
+    prefix_index: &str,
+) -> String {
+    let prefix_index = if prefix_index == "on" { "on" } else { "off" };
     serde_json::json!({
         "ok": true,
         "schema": SCHEMA,
         "bind": bound,
         "loopback": true,
+        "duplex": duplex,
+        "prefix_index": prefix_index,
         "voice_ref": voice_ref,
         "samantha_ref": voice_ref,
         "vad": info.vad_backend,
@@ -454,7 +472,13 @@ async fn health(State(app): State<AppState>) -> impl IntoResponse {
         .lock()
         .map(|pipe| pipe.info())
         .unwrap_or_else(|err| err.into_inner().info());
-    let body = health_json(&app.bound.to_string(), app.voice_ref.as_str(), &info);
+    let body = health_json(
+        &app.bound.to_string(),
+        app.voice_ref.as_str(),
+        &info,
+        app.duplex_home,
+        app.prefix_index,
+    );
     (
         StatusCode::OK,
         [
@@ -1044,6 +1068,8 @@ mod tests {
                 knowledge_cards: 1506,
                 knowledge_dir: "knowledge".into(),
             },
+            true,
+            "on",
         );
         assert!(piper.contains("\"mouth\":\"piper\""));
         assert!(piper.contains("\"mind\":\"horbm\""));
@@ -1051,6 +1077,8 @@ mod tests {
         assert!(piper.contains("\"voice\":\"ljspeech\""));
         assert!(piper.contains("\"clone\":\"cpu-not-realtime\""));
         assert!(piper.contains("\"ok\":true"));
+        assert!(piper.contains("\"duplex\":true"));
+        assert!(piper.contains("\"prefix_index\":\"on\""));
         let s711 = health_json(
             "127.0.0.1:7881",
             "set",
@@ -1066,6 +1094,8 @@ mod tests {
                 knowledge_cards: 1,
                 knowledge_dir: "knowledge".into(),
             },
+            true,
+            "on",
         );
         assert!(s711.contains("\"mouth\":\"s711\""));
         assert!(s711.contains("\"voice\":\"s711\""));

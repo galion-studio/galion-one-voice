@@ -74,6 +74,7 @@ pub async fn start_with_host(
         ttl,
         Some(host),
         false,
+        false,
     )
     .await
 }

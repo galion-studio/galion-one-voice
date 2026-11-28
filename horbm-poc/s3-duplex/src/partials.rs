@@ -11,6 +11,13 @@
 /// Latest hypothesis for this frame. Empty means the ear has no words yet.
 pub trait Partials {
     fn push_frame(&mut self, pcm: &[i16], t_ms: u64) -> String;
+
+    /// End of the utterance. The default keeps the last partial.
+    /// Vosk returns the recognizer final, the same text the half-duplex
+    /// path uses, and clears the recognizer for the next turn.
+    fn finish_utterance(&mut self) -> String {
+        String::new()
+    }
 }
 
 /// Cues are `(frame_start_ms, text)`, any order. The text in force is the

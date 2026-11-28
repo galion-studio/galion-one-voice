@@ -61,6 +61,12 @@ impl Drop for VoskPartials {
 }
 
 impl Partials for VoskPartials {
+    fn finish_utterance(&mut self) -> String {
+        let text = json_string(&self.ffi.final_result(self.rec), "text");
+        self.last.clear();
+        text
+    }
+
     fn push_frame(&mut self, pcm: &[i16], _t_ms: u64) -> String {
         let rc = match self.ffi.accept_s(self.rec, pcm) {
             Ok(rc) => rc,
@@ -117,6 +123,7 @@ struct Ffi {
     set_words: SetWords,
     accept: AcceptS,
     result: ResultFn,
+    final_result: ResultFn,
     partial: ResultFn,
     rec_free: RecFree,
     set_log: SetLog,
@@ -186,6 +193,10 @@ impl Ffi {
                 result: std::mem::transmute::<*mut c_void, ResultFn>(sym(
                     handle,
                     "vosk_recognizer_result",
+                )?),
+                final_result: std::mem::transmute::<*mut c_void, ResultFn>(sym(
+                    handle,
+                    "vosk_recognizer_final_result",
                 )?),
                 partial: std::mem::transmute::<*mut c_void, ResultFn>(sym(
                     handle,
@@ -261,6 +272,11 @@ impl Ffi {
 
     fn result(&self, rec: *mut c_void) -> String {
         cstr(unsafe { (self.result)(rec) })
+    }
+
+    fn final_result(&self, rec: *mut c_void) -> String {
+        // SAFETY: same as `result`. libvosk resets the recognizer.
+        cstr(unsafe { (self.final_result)(rec) })
     }
 
     fn recognizer_free(&self, rec: *mut c_void) {
