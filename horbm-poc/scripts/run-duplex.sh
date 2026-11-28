@@ -1,6 +1,8 @@
 #!/bin/sh
 # Start the duplex Samantha server. Loopback only. Default port 7881.
 # The laptop does the swap. This script does not touch any other process.
+# The test start that turns optional files on and binds 127.0.0.1:7882 is
+# scripts/start-galion-one.sh. This script still requires the env below.
 #
 # Usage: horbm-poc/scripts/run-duplex.sh [port] [extra samantha-local args]
 #

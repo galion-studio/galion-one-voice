@@ -75,7 +75,9 @@ pub async fn start_with_host(
         Some(host),
         false,
         false,
+        "not loaded".into(),
         "off",
+        "not loaded".into(),
         0,
     )
     .await

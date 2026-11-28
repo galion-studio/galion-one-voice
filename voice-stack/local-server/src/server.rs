@@ -114,8 +114,12 @@ pub struct AppState {
     pub duplex_home: bool,
     /// `on` when `GALION_PREFIX_INDEX` loaded, otherwise `off`.
     pub prefix_index: &'static str,
+    /// Why that index is on or off. `GET /health` field `prefix_index_why`.
+    pub prefix_why: String,
     /// `on` when `GALION_CONVO_REPLIES` loaded, otherwise `off`.
     pub convo_replies: &'static str,
+    /// Why that table is on or off. `GET /health` field `convo_replies_why`.
+    pub convo_why: String,
     /// Utterances in that reply table. Zero when it is off.
     pub convo_replies_count: u64,
 }
@@ -239,7 +243,9 @@ pub async fn start(
         None,
         false,
         false,
+        "not loaded".into(),
         "off",
+        "not loaded".into(),
         0,
     )
     .await
@@ -255,7 +261,9 @@ pub(crate) async fn start_bound(
     host: Option<Arc<crate::host::HostSession>>,
     duplex_home: bool,
     prefix_on: bool,
+    prefix_why: String,
     convo_replies: &'static str,
+    convo_why: String,
     convo_replies_count: u64,
 ) -> Result<Running, ServeError> {
     let (listener, bound) = bind_listener(addr).await?;
@@ -268,7 +276,9 @@ pub(crate) async fn start_bound(
         ui_dir.clone(),
         duplex_home,
         prefix_on,
+        prefix_why,
         convo_replies,
+        convo_why,
         convo_replies_count,
     );
     let app = router(state, ui_dir);
@@ -300,7 +310,9 @@ pub async fn serve_until_ctrl_c(
     host: Arc<crate::host::HostSession>,
     duplex_home: bool,
     prefix_on: bool,
+    prefix_why: String,
     convo_replies: &'static str,
+    convo_why: String,
     convo_replies_count: u64,
 ) -> Result<(), ServeError> {
     let running = start_bound(
@@ -313,7 +325,9 @@ pub async fn serve_until_ctrl_c(
         Some(Arc::clone(&host)),
         duplex_home,
         prefix_on,
+        prefix_why,
         convo_replies,
+        convo_why,
         convo_replies_count,
     )
     .await?;
@@ -381,7 +395,9 @@ fn app_state(
     ui: PathBuf,
     duplex_home: bool,
     prefix_on: bool,
+    prefix_why: String,
     convo_replies: &'static str,
+    convo_why: String,
     convo_replies_count: u64,
 ) -> AppState {
     let http_pipe = Arc::new(Mutex::new((factory)()));
@@ -397,7 +413,9 @@ fn app_state(
         stage: crate::voice_http::new_stage(),
         duplex_home,
         prefix_index: if prefix_on { "on" } else { "off" },
+        prefix_why,
         convo_replies: if convo_replies == "on" { "on" } else { "off" },
+        convo_why,
         convo_replies_count,
     }
 }
@@ -456,7 +474,9 @@ fn health_json(
     info: &crate::pipeline::PipeInfo,
     duplex: bool,
     prefix_index: &str,
+    prefix_why: &str,
     convo_replies: &str,
+    convo_why: &str,
     convo_replies_count: u64,
 ) -> String {
     let prefix_index = if prefix_index == "on" { "on" } else { "off" };
@@ -468,7 +488,9 @@ fn health_json(
         "loopback": true,
         "duplex": duplex,
         "prefix_index": prefix_index,
+        "prefix_index_why": prefix_why,
         "convo_replies": convo_replies,
+        "convo_replies_why": convo_why,
         "convo_replies_count": convo_replies_count,
         "voice_ref": voice_ref,
         "samantha_ref": voice_ref,
@@ -498,7 +520,9 @@ async fn health(State(app): State<AppState>) -> impl IntoResponse {
         &info,
         app.duplex_home,
         app.prefix_index,
+        &app.prefix_why,
         app.convo_replies,
+        &app.convo_why,
         app.convo_replies_count,
     );
     (
@@ -1092,7 +1116,9 @@ mod tests {
             },
             true,
             "on",
+            "loaded prefix.fst",
             "on",
+            "loaded 12 utterances",
             12,
         );
         assert!(piper.contains("\"mouth\":\"piper\""));
@@ -1103,7 +1129,9 @@ mod tests {
         assert!(piper.contains("\"ok\":true"));
         assert!(piper.contains("\"duplex\":true"));
         assert!(piper.contains("\"prefix_index\":\"on\""));
+        assert!(piper.contains("\"prefix_index_why\":\"loaded prefix.fst\""));
         assert!(piper.contains("\"convo_replies\":\"on\""));
+        assert!(piper.contains("\"convo_replies_why\":\"loaded 12 utterances\""));
         assert!(piper.contains("\"convo_replies_count\":12"));
         let s711 = health_json(
             "127.0.0.1:7881",
@@ -1122,11 +1150,15 @@ mod tests {
             },
             true,
             "on",
+            "loaded prefix.fst",
             "off",
+            "GALION_CONVO_REPLIES not set",
             0,
         );
         assert!(s711.contains("\"duplex\":true"));
         assert!(s711.contains("\"prefix_index\":\"on\""));
+        assert!(s711.contains("\"convo_replies\":\"off\""));
+        assert!(s711.contains("\"convo_replies_why\":\"GALION_CONVO_REPLIES not set\""));
         assert!(s711.contains("\"mouth\":\"s711\""));
         assert!(s711.contains("\"voice\":\"s711\""));
         assert!(s711.contains("\"clone\":\"selected\""));

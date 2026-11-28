@@ -85,14 +85,19 @@ sh horbm-poc/scripts/run-duplex.sh 7882
 
 Use port 7882 here. Do not restart the process already on 7881.
 `run-duplex.sh` takes a port argument. Its default is 7881.
+`sh scripts/start-galion-one.sh` is the test start. It binds
+`127.0.0.1:7882`, refuses 7881, and points the optional env vars at files
+that are already on disk. A missing file stays off.
 `sh horbm-poc/scripts/run-duplex.sh 7882 --half-duplex` is the old path
 on the test port.
 Exit 0 means the process was stopped with Ctrl-C. Exit 1 means the
 toolchain, an env var, or the build failed, or the server returned an error.
+`start-galion-one.sh` uses the same 0 and 1, and exit 2 means bad usage.
 
 `GET http://127.0.0.1:7882/health` includes `"duplex": true` or `false`,
-`"prefix_index": "on"` or `"off"`, and `"convo_replies": "on"` or `"off"`
-with `"convo_replies_count"`.
+`"prefix_index": "on"` or `"off"` with `"prefix_index_why"`, and
+`"convo_replies": "on"` or `"off"` with `"convo_replies_why"` and
+`"convo_replies_count"`.
 
 ## Smoke, before the mic
 

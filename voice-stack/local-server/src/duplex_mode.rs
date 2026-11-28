@@ -44,6 +44,20 @@ impl Partials for Ear {
             Ear::Silent => String::new(),
         }
     }
+
+    fn finish_utterance(&mut self) -> String {
+        match self {
+            Ear::Vosk(ear) => ear.finish_utterance(),
+            Ear::Silent => String::new(),
+        }
+    }
+
+    fn reset(&mut self) {
+        match self {
+            Ear::Vosk(ear) => ear.reset(),
+            Ear::Silent => {}
+        }
+    }
 }
 
 struct Note {
@@ -104,50 +118,65 @@ pub struct DuplexPipeline {
     host: Option<Arc<HostSession>>,
 }
 
-pub fn load_prefix() -> Option<Arc<horbm_prefix::PrefixIndex>> {
+/// One optional file the server tried to load. `why` is the `/health` reason.
+pub struct OptionalLoad<T> {
+    pub value: Option<T>,
+    pub why: String,
+}
+
+pub fn load_prefix() -> OptionalLoad<Arc<horbm_prefix::PrefixIndex>> {
     let raw = std::env::var("GALION_PREFIX_INDEX").unwrap_or_default();
     let raw = raw.trim();
     if raw.is_empty() {
-        eprintln!("prefix-index: off (GALION_PREFIX_INDEX not set)");
-        return None;
+        let why = "GALION_PREFIX_INDEX not set".to_string();
+        eprintln!("prefix-index: off ({why})");
+        return OptionalLoad { value: None, why };
     }
     let dir = index_dir(Path::new(raw));
     match horbm_prefix::PrefixIndex::load(&dir) {
         Ok(index) => {
-            eprintln!(
-                "prefix-index: loaded {} (partials only; not a reply table)",
-                dir.join("prefix.fst").display()
-            );
-            Some(Arc::new(index))
+            let why = format!("loaded {}", dir.join("prefix.fst").display());
+            eprintln!("prefix-index: {why} (partials only; not a reply table)");
+            OptionalLoad {
+                value: Some(Arc::new(index)),
+                why,
+            }
         }
         Err(err) => {
             eprintln!("prefix-index: off ({err})");
-            None
+            OptionalLoad {
+                value: None,
+                why: err,
+            }
         }
     }
 }
 
 /// Reply table from `GALION_CONVO_REPLIES`. Unset or unreadable stays off.
-pub fn load_replies() -> Option<Arc<horbm_prefix::PrefixReplies>> {
+pub fn load_replies() -> OptionalLoad<Arc<horbm_prefix::PrefixReplies>> {
     let raw = std::env::var("GALION_CONVO_REPLIES").unwrap_or_default();
     let raw = raw.trim();
     if raw.is_empty() {
-        eprintln!("convo-replies: off (GALION_CONVO_REPLIES not set)");
-        return None;
+        let why = "GALION_CONVO_REPLIES not set".to_string();
+        eprintln!("convo-replies: off ({why})");
+        return OptionalLoad { value: None, why };
     }
     let dir = horbm_prefix::replies::reply_dir(Path::new(raw));
     match horbm_prefix::PrefixReplies::load(&dir) {
         Ok(table) => {
-            eprintln!(
-                "convo-replies: loaded {} utterances from {}",
-                table.len(),
-                dir.display()
-            );
-            Some(Arc::new(table))
+            let why = format!("loaded {} utterances from {}", table.len(), dir.display());
+            eprintln!("convo-replies: {why}");
+            OptionalLoad {
+                value: Some(Arc::new(table)),
+                why,
+            }
         }
         Err(err) => {
             eprintln!("convo-replies: off ({err})");
-            None
+            OptionalLoad {
+                value: None,
+                why: err,
+            }
         }
     }
 }

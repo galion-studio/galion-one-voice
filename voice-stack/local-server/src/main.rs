@@ -50,6 +50,8 @@ fn real_main() -> Result<(), String> {
                      GALION_EOT_SILENCE_MS is the sentence pause (default 640, clamped to 480-720).\n\
                      GALION_PREFIX_INDEX is optional. A missing index stays off.\n\
                      GALION_CONVO_REPLIES is optional. Unset, replies stay off.\n\
+                     GET /health reports prefix_index and convo_replies as on or off,\n\
+                     plus prefix_index_why and convo_replies_why.\n\
                      The duplex mouth is Piper unless --mouth or GALION_DUPLEX_MOUTH says otherwise.\n\
                      This binary is built with rustc 1.100.1.\n\
                      GALION_HORBM_PROFILE=dev or --profile dev loads dev.env. Learn and remember\n\
@@ -124,33 +126,37 @@ fn real_main() -> Result<(), String> {
     let host = HostSession::boot(config, knowledge_dir())?;
     eprintln!("{}", host.startup_line());
     let replies = load_replies();
-    let convo_on = replies.is_some();
+    let convo_on = replies.value.is_some();
     let convo_count = replies
+        .value
         .as_ref()
         .map(|table| table.len() as u64)
         .unwrap_or(0);
-    if replies.is_some() {
+    let convo_why = replies.why;
+    if replies.value.is_some() {
         host.mind()
             .lock()
             .unwrap_or_else(|err| err.into_inner())
-            .set_replies(replies);
+            .set_replies(replies.value);
     }
     let duplex = !half_duplex;
     let mut prefix_on = false;
+    let mut prefix_why = "half-duplex; the prefix index is not loaded".to_string();
     let factory = if duplex {
         let kind = horbm_duplex_poc::parse_mouth(&mouth)?;
         if kind == horbm_duplex_poc::MouthKind::Chimera {
             return Err("duplex mouth is piper or matcha".into());
         }
         let prefix = load_prefix();
-        prefix_on = prefix.is_some();
+        prefix_on = prefix.value.is_some();
+        prefix_why = prefix.why;
         eprintln!(
             "duplex: on mouth={} prefix={} convo={}",
             kind.name(),
             if prefix_on { "on" } else { "off" },
             if convo_on { "on" } else { "off" }
         );
-        duplex_factory(Arc::clone(&host), kind, prefix)
+        duplex_factory(Arc::clone(&host), kind, prefix.value)
     } else {
         eprintln!(
             "duplex: off (half-duplex) convo={}",
@@ -173,7 +179,9 @@ fn real_main() -> Result<(), String> {
             host,
             duplex,
             prefix_on,
+            prefix_why,
             if convo_on { "on" } else { "off" },
+            convo_why,
             convo_count,
         ))
         .map_err(|e| e.to_string())

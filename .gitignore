@@ -121,3 +121,10 @@ tools/symphony/articulation/.venv/
 # Free CPU models fetched by scripts/windows/Start-GalionOne.ps1. Not voice clones.
 /var/
 
+# Built HORBM prefix and reply indexes. Research-only dialogue text. Never commit.
+/horbm-prefix/index/
+*.fst
+replies.pack
+replies.meta.json
+holdout.jsonl
+
