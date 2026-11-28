@@ -22,3 +22,7 @@ path = "src/bin/build_index.rs"
 [[bin]]
 name = "measure-index"
 path = "src/bin/measure.rs"
+
+[[bin]]
+name = "build-replies"
+path = "src/bin/build_replies.rs"

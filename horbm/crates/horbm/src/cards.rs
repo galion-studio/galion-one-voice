@@ -206,7 +206,7 @@ impl KnowledgeCards {
     }
 
     /// Exact title or alias. One card, or none. A tie is not a guess.
-    fn phrase_hit(&self, query: &str) -> Option<CardHit> {
+    fn phrase_card(&self, query: &str) -> Option<&Indexed> {
         let key = phrase_key(query);
         if key.is_empty() {
             return None;
@@ -221,23 +221,26 @@ impl KnowledgeCards {
             }
             found = Some(card);
         }
-        found.map(|card| CardHit {
-            id: card.id.clone(),
-            gist: card.gist.clone(),
-        })
-    }
-}
-
-impl CardLookup for KnowledgeCards {
-    fn len(&self) -> usize {
-        self.cards.len()
+        found
     }
 
-    fn lookup(&self, query: &str) -> Option<CardHit> {
-        if let Some(hit) = self.phrase_hit(query) {
-            return Some(hit);
-        }
+    /// Same choice as [`CardLookup::lookup`], plus the numbers a caller
+    /// needs before it speaks the card. A phrase hit is the title or an
+    /// alias. A cover hit is the shortest card that contains every content
+    /// token. This does not change which card [`CardLookup::lookup`] returns.
+    pub fn find(&self, query: &str) -> Option<CardFind> {
         let terms = index_tokens(query);
+        let strong = terms.iter().filter(|term| is_strong_term(term)).count();
+        if let Some(card) = self.phrase_card(query) {
+            return Some(CardFind {
+                id: card.id.clone(),
+                gist: card.gist.clone(),
+                phrase: true,
+                query_terms: terms.len(),
+                strong_terms: strong,
+                haystack_tokens: card.n_tokens,
+            });
+        }
         if terms.is_empty() {
             return None;
         }
@@ -263,7 +266,6 @@ impl CardLookup for KnowledgeCards {
                 .cmp(&right.n_tokens)
                 .then_with(|| left.id.cmp(&right.id))
         });
-        // The ranker reads the shortest four. It does not walk the pack again.
         let mut scored = [crate::rank::ScoredCandidate {
             id: "",
             gist: "",
@@ -282,9 +284,63 @@ impl CardLookup for KnowledgeCards {
             n += 1;
         }
         let chosen = crate::rank::rank_by_margin(&scored[..n])?;
-        Some(CardHit {
+        let haystack_tokens = chosen.haystack_tokens;
+        Some(CardFind {
             id: chosen.id.to_string(),
             gist: chosen.gist.to_string(),
+            phrase: false,
+            query_terms: terms.len(),
+            strong_terms: strong,
+            haystack_tokens,
+        })
+    }
+}
+
+/// What [`KnowledgeCards::find`] chose, and how specific the match was.
+///
+/// [`CardLookup::lookup`] still returns the same id. Callers that speak a
+/// card can refuse a cover hit that is only a generic word inside a long card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardFind {
+    pub id: String,
+    pub gist: String,
+    pub phrase: bool,
+    pub query_terms: usize,
+    pub strong_terms: usize,
+    pub haystack_tokens: usize,
+}
+
+impl CardFind {
+    /// A title or alias is confident. A covering hit needs a content word
+    /// that is not just "name" or "your". A long card needs three such words
+    /// and a haystack no bigger than eight times that count. "what's your
+    /// name" against a verse fails this. "where is the kettle" against a
+    /// short kettle card passes.
+    pub fn confident(&self) -> bool {
+        if self.phrase {
+            return true;
+        }
+        if self.strong_terms == 0 {
+            return false;
+        }
+        if self.haystack_tokens <= 24 {
+            return true;
+        }
+        self.strong_terms >= 3 && self.haystack_tokens <= self.strong_terms.saturating_mul(8)
+    }
+}
+
+impl CardLookup for KnowledgeCards {
+    fn len(&self) -> usize {
+        self.cards.len()
+    }
+
+    fn lookup(&self, query: &str) -> Option<CardHit> {
+        // The ranker still reads the shortest four. `find` does not change
+        // which card this returns.
+        self.find(query).map(|hit| CardHit {
+            id: hit.id,
+            gist: hit.gist,
         })
     }
 }
@@ -993,6 +1049,35 @@ fn push_token(out: &mut Vec<String>, cur: &mut String) {
     }
 }
 
+/// Content words that are too generic to make a long card a confident hit.
+/// "what's your name" is only these, so a verse that happens to contain
+/// them is not spoken.
+fn is_strong_term(term: &str) -> bool {
+    term.len() >= 3
+        && !matches!(
+            term,
+            "you"
+                | "your"
+                | "yours"
+                | "me"
+                | "my"
+                | "mine"
+                | "our"
+                | "ours"
+                | "name"
+                | "names"
+                | "they"
+                | "them"
+                | "their"
+                | "she"
+                | "her"
+                | "his"
+                | "him"
+                | "we"
+                | "us"
+        )
+}
+
 fn is_stopword(term: &str) -> bool {
     matches!(
         term,
@@ -1217,6 +1302,49 @@ mod tests {
         let dir = temp_dir("env");
         let found = knowledge_dir_from_env(Some(dir.to_str().unwrap())).unwrap();
         assert_eq!(found, dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_name_question_does_not_confidently_hit_a_long_verse() {
+        let dir = temp_dir("name");
+        std::fs::write(
+            dir.join("horbm").join("fixture-kettle.json"),
+            real_card(
+                "fixture-kettle",
+                "The kettle is on the hob.",
+                "The kettle is on the hob.",
+            ),
+        )
+        .unwrap();
+        let mut verse = String::from("it s your name ");
+        for n in 0..40 {
+            verse.push_str(&format!("alpha{n} "));
+        }
+        std::fs::write(
+            dir.join("horbm").join("world.religion.quran-9-5.json"),
+            real_card("world.religion.quran-9-5", "A long verse.", &verse),
+        )
+        .unwrap();
+        let mut hello = real_card("fixture-hello", "Hi there.", "Hi there. How can I help?");
+        hello = hello.replace(
+            "\"related\": []",
+            "\"related\": [],\n  \"aliases\": [\"hello\"]",
+        );
+        std::fs::write(dir.join("horbm").join("fixture-hello.json"), hello).unwrap();
+        let loaded = KnowledgeCards::load(&dir).unwrap();
+        let name = loaded.cards.find("what's your name").unwrap();
+        assert_eq!(name.id, "world.religion.quran-9-5");
+        assert!(!name.phrase);
+        assert_eq!(name.strong_terms, 0);
+        assert!(!name.confident());
+        let kettle = loaded.cards.find("where is the kettle").unwrap();
+        assert_eq!(kettle.id, "fixture-kettle");
+        assert!(kettle.confident());
+        let hello = loaded.cards.find("hello").unwrap();
+        assert_eq!(hello.id, "fixture-hello");
+        assert!(hello.phrase);
+        assert!(hello.confident());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

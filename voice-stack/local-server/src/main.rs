@@ -9,8 +9,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use samantha_local_server::{
-    duplex_factory, knowledge_dir, live_factory_with, load_prefix, serve_until_ctrl_c,
-    session_ttl_from_env, HostConfig, HostSession, RefState,
+    duplex_factory, knowledge_dir, live_factory_with, load_prefix, load_replies,
+    serve_until_ctrl_c, session_ttl_from_env, HostConfig, HostSession, RefState,
 };
 
 fn main() -> ExitCode {
@@ -47,6 +47,7 @@ fn real_main() -> Result<(), String> {
                      GALION_SAMANTHA_WS is a deprecated alias and logs one warning.\n\
                      Duplex reads GALION_HORBM_KNOWLEDGE, GALION_VOSK_MODEL, and HORBM_DATA.\n\
                      GALION_PREFIX_INDEX is optional. A missing index stays off.\n\
+                     GALION_CONVO_REPLIES is optional. Unset, replies stay off.\n\
                      The duplex mouth is Piper unless --mouth or GALION_DUPLEX_MOUTH says otherwise.\n\
                      This binary is built with rustc 1.100.1.\n\
                      GALION_HORBM_PROFILE=dev or --profile dev loads dev.env. Learn and remember\n\
@@ -68,7 +69,9 @@ fn real_main() -> Result<(), String> {
                 addr_set = true;
             }
             "--port" => {
-                let raw = args.next().ok_or_else(|| "--port needs a number".to_string())?;
+                let raw = args
+                    .next()
+                    .ok_or_else(|| "--port needs a number".to_string())?;
                 port = Some(
                     raw.parse::<u16>()
                         .map_err(|_| format!("--port needs a number, got {raw}"))?,
@@ -118,6 +121,18 @@ fn real_main() -> Result<(), String> {
     let config = HostConfig::resolve_process(cli_dev)?;
     let host = HostSession::boot(config, knowledge_dir())?;
     eprintln!("{}", host.startup_line());
+    let replies = load_replies();
+    let convo_on = replies.is_some();
+    let convo_count = replies
+        .as_ref()
+        .map(|table| table.len() as u64)
+        .unwrap_or(0);
+    if replies.is_some() {
+        host.mind()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .set_replies(replies);
+    }
     let duplex = !half_duplex;
     let mut prefix_on = false;
     let factory = if duplex {
@@ -128,13 +143,17 @@ fn real_main() -> Result<(), String> {
         let prefix = load_prefix();
         prefix_on = prefix.is_some();
         eprintln!(
-            "duplex: on mouth={} prefix={}",
+            "duplex: on mouth={} prefix={} convo={}",
             kind.name(),
-            if prefix_on { "on" } else { "off" }
+            if prefix_on { "on" } else { "off" },
+            if convo_on { "on" } else { "off" }
         );
         duplex_factory(Arc::clone(&host), kind, prefix)
     } else {
-        eprintln!("duplex: off (half-duplex)");
+        eprintln!(
+            "duplex: off (half-duplex) convo={}",
+            if convo_on { "on" } else { "off" }
+        );
         live_factory_with(Arc::clone(&host))
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -152,6 +171,8 @@ fn real_main() -> Result<(), String> {
             host,
             duplex,
             prefix_on,
+            if convo_on { "on" } else { "off" },
+            convo_count,
         ))
         .map_err(|e| e.to_string())
 }

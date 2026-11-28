@@ -21,6 +21,8 @@
   .dot[data-state="thinking"]{opacity:1;background:#F5A524}
   .dot[data-state="speaking"]{opacity:1;background:#58C4FF}
   .state{margin:0;color:#A7B6C4;font-size:13px;letter-spacing:.08em;text-transform:uppercase}
+  .debug{margin:0;max-width:36rem;color:#A7B6C4;font:13px/1.4 ui-monospace,monospace;
+    white-space:pre-wrap;text-align:center}
 </style>
 </head>
 <body>
@@ -30,6 +32,7 @@
     <span id="dot" class="dot" data-state="idle"></span>
   </button>
   <p id="state" class="state">idle</p>
+  <p id="debug" class="debug"></p>
 </main>
 <script>
 "use strict";
@@ -37,7 +40,9 @@ const FRAME = 1280;
 const dot = document.getElementById("dot");
 const stateEl = document.getElementById("state");
 const talk = document.getElementById("talk");
+const debug = document.getElementById("debug");
 let ws, ctx, nextAt = 0, sources = [], seq = 0, frame = [], carry = 0, started = false;
+let heard = "";
 
 function setState(name) {
   const state = ["listening", "thinking", "speaking"].includes(name) ? name : "idle";
@@ -128,7 +133,16 @@ function onMessage(event) {
     if (msg.type === "duplex" && (msg.event === "speak_start" || msg.event === "first_audio")) {
       setState("speaking");
     }
-    if (msg.type === "duplex" && msg.event === "eot") setState("thinking");
+    if (msg.type === "duplex" && msg.event === "eot") {
+      heard = msg.text || "";
+      debug.textContent = "heard: " + heard;
+      setState("thinking");
+    }
+    if (msg.type === "turn") {
+      debug.textContent = "heard: " + heard
+        + "\nsource: " + (msg.source || "")
+        + "\nreply: " + (msg.reply || "");
+    }
     return;
   }
   event.data.arrayBuffer().then((buf) => {
