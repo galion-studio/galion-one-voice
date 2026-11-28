@@ -2,7 +2,9 @@
 <!-- SPDX-License-Identifier: MIT
      Copyright (c) 2026 Galion Labs
      Duplex mic page. 16 kHz frames on /v1/samantha. No POST, no poll.
-     The dot and the Talk button both toggle the mic. Space does the same. -->
+     Hands-free: the mic opens with the page. Talk pauses it
+     (Talk / Listening / Thinking / Speaking). Space does the same.
+     The dot does not stop the mic. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -69,7 +71,7 @@ const stateEl = document.getElementById("state");
 const talk = document.getElementById("talk");
 const mark = document.getElementById("mark");
 let ws, ctx, stream, nextAt = 0, sources = [], seq = 0, frame = [], carry = 0;
-let phase = "off", gen = 0;
+let phase = "off", gen = 0, muted = false;
 let turnRows = [], openTurn = null, lastPartial = "";
 let lastSpeechAt = 0, interruptAt = 0, heardSent = false, allowSpeech = false;
 
@@ -394,16 +396,22 @@ async function start() {
     ws.onclose = () => { if (mine === gen) stop(); };
     phase = "on";
   } catch (e) {
-    if (mine === gen) stop();
+    if (mine !== gen) return;
+    stop();
+    stateEl.textContent = "mic blocked";
   }
 }
 
 function toggle() {
-  if (phase === "off") start();
-  else stop();
+  if (phase === "off") { muted = false; start(); }
+  else { muted = true; stop(); }
 }
 
-mark.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); toggle(); });
+mark.addEventListener("click", (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  if (phase === "off" && !muted) start();
+});
 talk.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); toggle(); });
 addEventListener("keydown", (e) => {
   if (e.key !== " " && e.code !== "Space") return;
@@ -414,6 +422,13 @@ addEventListener("keydown", (e) => {
   e.preventDefault();
   toggle();
 });
+start();
+addEventListener("pointerdown", (e) => {
+  const t = e.target;
+  if (ctx && ctx.state === "suspended") ctx.resume().catch(() => {});
+  if (t && t.closest && t.closest("#talk")) return;
+  if (!muted && phase === "off") start();
+}, true);
 </script>
 </body>
 </html>

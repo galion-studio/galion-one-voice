@@ -1,0 +1,447 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT
+     Copyright (c) 2026 Galion Labs
+     Owner checklist. The mic is already on. Timers are this page's clocks.
+     A missing time stays "not measured". -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0B0F14">
+<title>Galion test</title>
+<style>
+  html,body{margin:0;background:#0B0F14;color:#E6EDF3;
+    font:16px/1.45 "IBM Plex Sans",system-ui,sans-serif}
+  main{box-sizing:border-box;width:min(40rem,100%);margin:0 auto;
+    padding:calc(28px + env(safe-area-inset-top)) 16px calc(120px + env(safe-area-inset-bottom))}
+  .kicker{margin:0;color:#A7B6C4;font:600 12px/1 "IBM Plex Sans",system-ui,sans-serif;
+    letter-spacing:.16em;text-transform:uppercase}
+  h1{margin:12px 0 8px;font:600 1.5rem/1.2 "IBM Plex Sans",system-ui,sans-serif;letter-spacing:-0.02em}
+  .lede,.bars,.state{margin:0 0 8px;color:#A7B6C4}
+  .bars{font-size:13px;letter-spacing:.04em}
+  ol{list-style:none;margin:18px 0 0;padding:0;display:flex;flex-direction:column;gap:10px}
+  li{padding:12px 14px;background:#131A22;border:1px solid #24303C;border-radius:11px}
+  .say{margin:0;font-weight:600}
+  .expect,.heard,.clocks,.reply{margin:6px 0 0;color:#A7B6C4;font-size:14px}
+  .clocks{font:13px/1.45 ui-monospace,monospace;color:#E6EDF3}
+  .pass{color:#8FCB9B}
+  .fail{color:#E07A5F}
+  .quiet{color:#A7B6C4}
+  h2{margin:22px 0 8px;color:#A7B6C4;font:600 12px/1 "IBM Plex Sans",system-ui,sans-serif;
+    letter-spacing:.16em;text-transform:uppercase}
+  #last-line{margin:0;font:13px/1.45 ui-monospace,monospace;white-space:pre-wrap;word-break:break-word}
+  details{margin-top:18px}
+  summary{cursor:pointer;color:#A7B6C4}
+  .notes{margin:8px 0 0;color:#A7B6C4;font-size:14px}
+  .notes p{margin:0 0 8px}
+  a{color:#E6EDF3}
+  .links{margin:18px 0 0;color:#A7B6C4;font-size:14px}
+  #talk{position:fixed;z-index:2;left:50%;bottom:calc(16px + env(safe-area-inset-bottom));
+    transform:translateX(-50%);width:min(24rem,calc(100% - 32px));min-height:56px;
+    appearance:none;cursor:pointer;border:1px solid #58C4FF;border-radius:11px;
+    background:#58C4FF;color:#0B0F14;font:600 1.05rem/1 "IBM Plex Sans",system-ui,sans-serif}
+  #talk[data-state="listening"]{background:transparent;color:#E6EDF3;border-color:#58C4FF}
+  #talk[data-state="thinking"]{background:transparent;color:#E6EDF3;border-color:#F5A524}
+  #talk[data-state="speaking"]{background:#58C4FF;color:#0B0F14;border-color:#58C4FF}
+  #talk:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid #58C4FF;outline-offset:3px}
+</style>
+</head>
+<body>
+<main>
+  <p class="kicker">Galion</p>
+  <h1>Test</h1>
+  <p class="lede">The microphone is already on. Say each line. Talk pauses it.</p>
+  <p class="bars">first audio &lt; 300 ms · barge stop &lt; 200 ms</p>
+  <p id="state" class="state">idle</p>
+  <ol id="checks"></ol>
+  <h2>Latest</h2>
+  <p id="last-line">not measured</p>
+  <details>
+    <summary>Show more</summary>
+    <div class="notes">
+      <p>hello is not in phrasebook.txt. That file says the smalltalk card answers it. The fixture body is "Hi there. How can I help?" with a period. The 28 Nov live reply used an exclamation mark. Reply match ignores punctuation.</p>
+      <p>what's your name, how are you, and are you human are phrasebook.txt lines. how are you also matches the phrasebook mishear "where you".</p>
+      <p>kettle is not in phrasebook.txt. A miss is exactly "I don't know."</p>
+      <p>heard gap is silence to the first speaker sample on this page. first audio is the server first_audio_ms. barge stop is the time from speech-during-playback to the stop. A blank clock is not measured, and it is not a fail.</p>
+      <p id="extra"></p>
+    </div>
+  </details>
+  <p class="links"><a href="/">Galion One</a> · <a href="/duplex">Duplex</a></p>
+</main>
+<button id="talk" type="button" data-state="idle" aria-pressed="false">Talk</button>
+<script>
+"use strict";
+var CHECKS = [
+  { id:"hello", say:"hello", expect:"Hi there. How can I help?", keys:["hello"] },
+  { id:"name", say:"what's your name", expect:"I'm Galion.",
+    keys:["what s your name","what is your name","whats your name"] },
+  { id:"how", say:"how are you", expect:"I'm here.",
+    keys:["how are you","how are you doing","how re you","how s it going","where you"] },
+  { id:"human", say:"are you human", expect:"I'm artificial mind by GalionLabs. Not human, a new kind of mind, first of many.",
+    keys:["are you human","are you a human","am i talking to a human"] },
+  { id:"kettle", say:"kettle", expect:"I don't know.",
+    keys:["kettle","what is a kettle","what s a kettle","whats a kettle"] }
+];
+var FIRST_BAR = 300, STOP_BAR = 200;
+var FRAME = 1280;
+var talk = document.getElementById("talk");
+var stateEl = document.getElementById("state");
+var listEl = document.getElementById("checks");
+var lastEl = document.getElementById("last-line");
+var extraEl = document.getElementById("extra");
+var ws, ctx, stream, nextAt = 0, sources = [], seq = 0, frame = [], carry = 0;
+var phase = "off", gen = 0, muted = false;
+var lastSpeechAt = 0, interruptAt = 0, heardSent = false, allowSpeech = false, lastPartial = "";
+var live = blank();
+
+function blank(){
+  return { heard:"", reply:"", gap:null, first:null, stop:null, heardFirst:null, frame:null, id:"" };
+}
+function norm(raw){
+  var out = "", space = true, text = String(raw || "").toLowerCase();
+  for (var i = 0; i < text.length; i++) {
+    var code = text.charCodeAt(i);
+    var alnum = (code >= 48 && code <= 57) || (code >= 97 && code <= 122);
+    if (alnum) { out += text.charAt(i); space = false; }
+    else if (!space) { out += " "; space = true; }
+  }
+  if (out.charAt(out.length - 1) === " ") out = out.slice(0, -1);
+  return out;
+}
+function matchId(heard){
+  var key = norm(heard);
+  if (!key) return "";
+  for (var i = 0; i < CHECKS.length; i++) {
+    if (CHECKS[i].keys.indexOf(key) >= 0) return CHECKS[i].id;
+  }
+  return "";
+}
+function msField(n){ return typeof n === "number" && isFinite(n) ? (n + " ms") : "not measured"; }
+function judge(n, limit){
+  if (typeof n !== "number" || !isFinite(n)) return { text:"not measured", cls:"quiet" };
+  if (n < limit) return { text:"pass", cls:"pass" };
+  return { text:"fail", cls:"fail" };
+}
+function replyMark(expect, reply){
+  if (!reply) return { text:"reply not heard", cls:"quiet" };
+  if (norm(reply) === norm(expect)) return { text:"reply match", cls:"pass" };
+  return { text:"reply differs", cls:"fail" };
+}
+function span(parent, text, cls){
+  var el = document.createElement("span");
+  el.textContent = text;
+  if (cls) el.className = cls;
+  parent.appendChild(el);
+  return el;
+}
+function paint(){
+  listEl.replaceChildren();
+  for (var i = 0; i < CHECKS.length; i++) {
+    var row = CHECKS[i];
+    var got = row.got;
+    var li = document.createElement("li");
+    var say = document.createElement("p");
+    say.className = "say";
+    say.textContent = row.say;
+    li.appendChild(say);
+    var expect = document.createElement("p");
+    expect.className = "expect";
+    expect.textContent = "expected  " + row.expect;
+    li.appendChild(expect);
+    var heard = document.createElement("p");
+    heard.className = "heard";
+    heard.textContent = "heard  " + (got && got.heard ? got.heard : "—")
+      + "  ·  reply  " + (got && got.reply ? got.reply : "—");
+    li.appendChild(heard);
+    var clocks = document.createElement("p");
+    clocks.className = "clocks";
+    clocks.appendChild(document.createTextNode("heard gap " + msField(got && got.gap) + "   "));
+    var first = judge(got && got.first, FIRST_BAR);
+    clocks.appendChild(document.createTextNode("first audio " + msField(got && got.first) + " "));
+    span(clocks, first.text, first.cls);
+    clocks.appendChild(document.createTextNode("   barge stop " + msField(got && got.stop) + " "));
+    var stop = judge(got && got.stop, STOP_BAR);
+    span(clocks, stop.text, stop.cls);
+    li.appendChild(clocks);
+    var mark = replyMark(row.expect, got && got.reply);
+    var reply = document.createElement("p");
+    reply.className = "reply " + mark.cls;
+    reply.textContent = mark.text;
+    li.appendChild(reply);
+    listEl.appendChild(li);
+  }
+  if (!live.heard && live.first == null && live.stop == null) {
+    lastEl.textContent = "not measured";
+  } else {
+    lastEl.textContent = "heard: " + (live.heard || "—")
+      + "\nreply: " + (live.reply || "—")
+      + "\nheard gap: " + msField(live.gap)
+      + "\nfirst audio: " + msField(live.first)
+      + "\nbarge stop: " + msField(live.stop);
+  }
+  if (extraEl) {
+    extraEl.textContent = "Latest extra clocks. heard first audio "
+      + msField(live.heardFirst) + ". frame gap " + msField(live.frame) + ".";
+  }
+}
+function remember(){
+  if (live.id) {
+    for (var i = 0; i < CHECKS.length; i++) {
+      if (CHECKS[i].id === live.id) CHECKS[i].got = {
+        heard:live.heard, reply:live.reply, gap:live.gap, first:live.first, stop:live.stop
+      };
+    }
+  }
+  paint();
+}
+function sendHeard(fields){
+  if (ws && ws.readyState === 1) {
+    try { ws.send(JSON.stringify(Object.assign({ type:"heard" }, fields))); } catch (e) {}
+  }
+  if (typeof fields.heard_gap_ms === "number") live.gap = fields.heard_gap_ms;
+  if (typeof fields.heard_first_audio_ms === "number") live.heardFirst = fields.heard_first_audio_ms;
+  if (typeof fields.heard_stop_ms === "number") live.stop = fields.heard_stop_ms;
+  remember();
+}
+function pcmRms(pcm){
+  var s = 0;
+  for (var i = 0; i < pcm.length; i++) s += pcm[i] * pcm[i];
+  return Math.sqrt(s / pcm.length);
+}
+function noteMic(samples){
+  if (pcmRms(samples) < 200) return;
+  var now = performance.now();
+  if (sources.length) { if (!interruptAt) interruptAt = now; }
+  else lastSpeechAt = now;
+}
+function noteScheduled(pcm){
+  if (!allowSpeech || heardSent || !lastSpeechAt) return;
+  for (var i = 0; i < pcm.length; i++) {
+    if (pcm[i] !== 0) {
+      var gap = Math.round(performance.now() - lastSpeechAt);
+      heardSent = true;
+      sendHeard({ heard_gap_ms:gap, heard_first_audio_ms:gap });
+      return;
+    }
+  }
+}
+function onJson(msg){
+  if (!msg || typeof msg !== "object") return;
+  if (msg.type === "dot" && msg.state) setState(msg.state);
+  if (msg.type !== "duplex") return;
+  if (msg.event === "partial" && typeof msg.text === "string") { lastPartial = msg.text; return; }
+  if (msg.event === "eot") {
+    var heard = (typeof msg.text === "string" && msg.text) ? msg.text : lastPartial;
+    lastPartial = "";
+    heardSent = false;
+    allowSpeech = false;
+    live = blank();
+    live.heard = heard || "";
+    live.id = matchId(live.heard);
+    setState("thinking");
+    remember();
+    return;
+  }
+  if (msg.event === "speak_start") {
+    allowSpeech = true;
+    if (typeof msg.text === "string" && msg.text) live.reply = msg.text;
+    if (typeof msg.gap_ms === "number" && isFinite(msg.gap_ms)) live.frame = msg.gap_ms;
+    setState("speaking");
+    remember();
+    return;
+  }
+  if (msg.event === "first_audio" && typeof msg.first_audio_ms === "number" && isFinite(msg.first_audio_ms)) {
+    live.first = msg.first_audio_ms;
+    setState("speaking");
+    remember();
+    return;
+  }
+  if (msg.event === "heard") {
+    if (typeof msg.heard_gap_ms === "number") live.gap = msg.heard_gap_ms;
+    if (typeof msg.heard_first_audio_ms === "number") live.heardFirst = msg.heard_first_audio_ms;
+    if (typeof msg.heard_stop_ms === "number") live.stop = msg.heard_stop_ms;
+    remember();
+    return;
+  }
+  if (msg.event === "barge_in") {
+    var stop = interruptAt ? Math.round(performance.now() - interruptAt) : null;
+    stopPlayback();
+    interruptAt = 0;
+    allowSpeech = false;
+    if (stop != null) sendHeard({ heard_stop_ms:stop });
+    setState("listening");
+  }
+}
+function paintTalk(state){
+  var label = state === "listening" ? "Listening"
+    : state === "thinking" ? "Thinking"
+    : state === "speaking" ? "Speaking"
+    : "Talk";
+  talk.textContent = label;
+  talk.dataset.state = state === "idle" ? "idle" : state;
+  talk.setAttribute("aria-pressed", state === "idle" ? "false" : "true");
+}
+function setState(name){
+  var state = ["listening","thinking","speaking"].indexOf(name) >= 0 ? name : "idle";
+  stateEl.textContent = state;
+  paintTalk(state === "idle" && phase !== "off" ? "listening" : state);
+  if (state === "idle") stopPlayback();
+}
+function stopPlayback(){
+  for (var i = 0; i < sources.length; i++) { try { sources[i].stop(); } catch (e) {} }
+  sources = [];
+  nextAt = 0;
+}
+function playPcm(pcm, rate){
+  if (!ctx || !pcm.length) return;
+  var buf = ctx.createBuffer(1, pcm.length, rate);
+  var ch = buf.getChannelData(0);
+  for (var i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  var src = ctx.createBufferSource();
+  src.buffer = buf;
+  src.connect(ctx.destination);
+  var when = Math.max(ctx.currentTime + 0.02, nextAt);
+  src.start(when);
+  nextAt = when + buf.duration;
+  noteScheduled(pcm);
+  sources.push(src);
+  src.onended = function () {
+    var at = sources.indexOf(src);
+    if (at >= 0) sources.splice(at, 1);
+  };
+}
+function decodeFrame(buf){
+  if (buf.byteLength < 8) return null;
+  var view = new DataView(buf);
+  var bytes = new Uint8Array(buf);
+  if (bytes[0] !== 71 || bytes[1] !== 83 || bytes[2] !== 1 || bytes[3] !== 1) return null;
+  var rate = bytes[4] === 1 ? 16000 : 24000;
+  var n = (buf.byteLength - 8) / 2;
+  var pcm = new Int16Array(n);
+  for (var i = 0; i < n; i++) pcm[i] = view.getInt16(8 + i * 2, true);
+  return { rate:rate, pcm:pcm };
+}
+function sendFrame(samples){
+  if (!ws || ws.readyState !== 1) return;
+  var buf = new ArrayBuffer(8 + samples.length * 2);
+  var bytes = new Uint8Array(buf);
+  var view = new DataView(buf);
+  bytes[0] = 71; bytes[1] = 83; bytes[2] = 1; bytes[3] = 0; bytes[4] = 1;
+  seq = (seq + 1) & 65535;
+  view.setUint16(6, seq, true);
+  for (var i = 0; i < samples.length; i++) view.setInt16(8 + i * 2, samples[i], true);
+  ws.send(buf);
+}
+function pushMic(input, inRate){
+  var step = inRate / 16000, pos = carry;
+  while (pos < input.length) {
+    var i = Math.floor(pos), frac = pos - i;
+    var a = input[i] || 0, b = input[Math.min(i + 1, input.length - 1)] || a;
+    var s = Math.max(-1, Math.min(1, a + (b - a) * frac));
+    frame.push((s * 32767) | 0);
+    if (frame.length === FRAME) { sendFrame(frame); noteMic(frame); frame = []; }
+    pos += step;
+  }
+  carry = pos - input.length;
+}
+function onMessage(event){
+  if (typeof event.data === "string") {
+    try { onJson(JSON.parse(event.data)); } catch (e) {}
+    return;
+  }
+  event.data.arrayBuffer().then(function (buf) {
+    var audio = decodeFrame(buf);
+    if (!audio) return;
+    setState("speaking");
+    playPcm(audio.pcm, audio.rate);
+  });
+}
+function dropStream(){
+  if (!stream) return;
+  stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+  stream = null;
+}
+function stop(){
+  gen++;
+  phase = "off";
+  if (ws) {
+    try { if (ws.readyState === 1) ws.send(JSON.stringify({ type:"stop" })); } catch (e) {}
+    try { ws.onclose = null; ws.close(); } catch (e) {}
+    ws = null;
+  }
+  dropStream();
+  frame = [];
+  carry = 0;
+  if (ctx) {
+    var closing = ctx;
+    ctx = null;
+    closing.close().catch(function () {});
+  }
+  setState("idle");
+}
+async function start(){
+  if (phase !== "off") return;
+  var mine = ++gen;
+  phase = "opening";
+  paintTalk("listening");
+  try {
+    ctx = new AudioContext();
+    await ctx.resume();
+    if (mine !== gen) return;
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio:{ echoCancellation:false, noiseSuppression:false, autoGainControl:false, channelCount:1 }
+    });
+    if (mine !== gen) { dropStream(); return; }
+    var src = "class M extends AudioWorkletProcessor{process(i){const c=i[0]&&i[0][0];if(c&&c.length)this.port.postMessage(c.slice(0));return true}}registerProcessor('m',M)";
+    var url = URL.createObjectURL(new Blob([src], { type:"application/javascript" }));
+    await ctx.audioWorklet.addModule(url);
+    URL.revokeObjectURL(url);
+    if (mine !== gen) { dropStream(); return; }
+    var node = new AudioWorkletNode(ctx, "m");
+    var mic = ctx.createMediaStreamSource(stream);
+    node.port.onmessage = function (ev) { if (mine === gen) pushMic(ev.data, ctx.sampleRate); };
+    ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/v1/samantha");
+    ws.binaryType = "blob";
+    var micOn = false;
+    ws.onmessage = function (event) {
+      if (mine !== gen) return;
+      if (!micOn && typeof event.data === "string") {
+        micOn = true;
+        mic.connect(node);
+        setState("listening");
+      }
+      onMessage(event);
+    };
+    ws.onopen = function () { if (ws && mine === gen) ws.send(JSON.stringify({ type:"hello" })); };
+    ws.onclose = function () { if (mine === gen) stop(); };
+    phase = "on";
+  } catch (e) {
+    if (mine !== gen) return;
+    stop();
+    stateEl.textContent = "mic blocked";
+  }
+}
+function toggle(){
+  if (phase === "off") { muted = false; start(); }
+  else { muted = true; stop(); }
+}
+talk.addEventListener("click", function (e) { e.preventDefault(); e.stopPropagation(); toggle(); });
+addEventListener("keydown", function (e) {
+  if (e.key !== " " && e.code !== "Space") return;
+  var tag = e.target && e.target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "BUTTON" || tag === "A" || tag === "SELECT") return;
+  if (e.repeat) { e.preventDefault(); return; }
+  e.preventDefault();
+  toggle();
+});
+paint();
+start();
+addEventListener("pointerdown", function (e) {
+  var t = e.target;
+  if (ctx && ctx.state === "suspended") ctx.resume().catch(function () {});
+  if (t && t.closest && t.closest("#talk,a,summary")) return;
+  if (!muted && phase === "off") start();
+}, true);
+</script>
+</body>
+</html>
