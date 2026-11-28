@@ -28,6 +28,8 @@ struct Buf {
     pcm: Vec<f32>,
     cursor: usize,
     busy: bool,
+    /// True from the moment a clause is queued until its samples are copied out.
+    open: bool,
     started: Option<Instant>,
     first_audio_us: Option<u64>,
 }
@@ -41,18 +43,23 @@ impl Buf {
             pcm: Vec::new(),
             cursor: 0,
             busy: false,
+            open: false,
             started: None,
             first_audio_us: None,
         }
     }
 
     fn speaking(&self) -> bool {
-        self.busy || !self.queue.is_empty() || self.cursor < self.pcm.len()
+        self.open || self.busy || !self.queue.is_empty() || self.cursor < self.pcm.len()
     }
 
     fn take_frame(&mut self) -> [i16; FRAME_SAMPLES] {
         let pending = self.pcm.len().saturating_sub(self.cursor);
         let finished = !self.busy && self.queue.is_empty();
+        if finished && pending == 0 {
+            self.open = false;
+            return [0; FRAME_SAMPLES];
+        }
         if pending == 0 || (pending < FRAME_SAMPLES && !finished) {
             return [0; FRAME_SAMPLES];
         }
@@ -62,6 +69,9 @@ impl Buf {
             *slot = sample_i16(self.pcm[self.cursor + index]);
         }
         self.cursor += n;
+        if self.cursor >= self.pcm.len() && finished {
+            self.open = false;
+        }
         pcm
     }
 }
@@ -105,9 +115,16 @@ fn worker(mut mouth: PiperMouth, rx: Receiver<Kick>, shared: Arc<Mutex<Buf>>) {
             let pcm = mouth.synthesize(&text);
             let mut buf = lock(&shared);
             if buf.gen == gen {
-                if let Ok(pcm) = pcm {
-                    note_first(&mut buf, &pcm);
-                    buf.pcm.extend(pcm);
+                match pcm {
+                    Ok(pcm) => {
+                        note_first(&mut buf, &pcm);
+                        buf.pcm.extend(pcm);
+                    }
+                    Err(_) => {
+                        if buf.queue.is_empty() && buf.cursor >= buf.pcm.len() {
+                            buf.open = false;
+                        }
+                    }
                 }
             }
             continue;
@@ -229,6 +246,7 @@ impl NeuralMouth {
         buf.started = None;
         buf.first_audio_us = None;
         buf.busy = false;
+        buf.open = false;
     }
 
     fn restart(&self, text: &str) {
@@ -242,6 +260,7 @@ impl NeuralMouth {
             buf.started = Some(Instant::now());
             buf.first_audio_us = None;
             buf.busy = false;
+            buf.open = false;
         }
         self.push_text(text);
     }
@@ -255,7 +274,12 @@ impl NeuralMouth {
             return;
         }
         buf.seen.push(text.to_string());
-        for clause in clause_list(text) {
+        let clauses = clause_list(text);
+        if clauses.is_empty() {
+            return;
+        }
+        buf.open = true;
+        for clause in clauses {
             buf.queue.push_back(clause);
         }
         drop(buf);

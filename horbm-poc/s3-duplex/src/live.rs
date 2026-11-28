@@ -17,6 +17,8 @@ use crate::FRAME_SAMPLES;
 pub struct LiveMouth<S> {
     speech: S,
     nod: Option<m2_expressive::Gesture>,
+    /// Played while sherpa has not handed back samples yet.
+    hold: Option<m2_expressive::Gesture>,
     renders: u64,
 }
 
@@ -37,8 +39,36 @@ impl<S> LiveMouth<S> {
         Self {
             speech,
             nod: None,
+            hold: None,
             renders: 0,
         }
+    }
+
+    /// Silence while the worker is still in sherpa is not the end of the turn.
+    /// A short mm-hm keeps the frame audible until the clause arrives.
+    fn hold_if_waiting(&mut self, frame: MouthChunk, waiting: bool) -> MouthChunk {
+        if frame.audible() || !waiting {
+            self.hold = None;
+            return frame;
+        }
+        for _ in 0..2 {
+            if self.hold.is_none() {
+                let (_, energy) = choose(Affect::resting());
+                let mood = Mood::new(energy).with_valence(0.2);
+                self.hold = Some(nonverbal(Kind::MmHm, mood));
+            }
+            let next = self.hold.as_mut().and_then(|gesture| gesture.next_chunk());
+            match next {
+                Some(pcm) => {
+                    let chunk = pcm_i16(&pcm);
+                    if chunk.audible() {
+                        return chunk;
+                    }
+                }
+                None => self.hold = None,
+            }
+        }
+        MouthChunk::silence()
     }
 
     fn start_nod(&mut self, text: &str) -> MouthChunk {
@@ -61,11 +91,14 @@ impl Mouth for LiveMouth<NeuralMouth> {
             return self.start_nod(chunk.text);
         }
         self.nod = None;
-        self.speech.speak(chunk)
+        let frame = self.speech.speak(chunk);
+        let waiting = self.speech.speaking();
+        self.hold_if_waiting(frame, waiting)
     }
 
     fn cancel(&mut self) {
         self.nod = None;
+        self.hold = None;
         self.speech.cancel();
     }
 
@@ -87,7 +120,9 @@ impl Mouth for LiveMouth<NeuralMouth> {
 
     fn pull_open(&mut self) -> Option<MouthChunk> {
         self.renders = self.renders.saturating_add(1);
-        Some(self.speech.pull())
+        let frame = self.speech.pull();
+        let waiting = self.speech.speaking();
+        Some(self.hold_if_waiting(frame, waiting))
     }
 
     fn pull_nod(&mut self) -> Option<MouthChunk> {

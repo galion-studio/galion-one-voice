@@ -293,6 +293,32 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         matches!(self.floor, Floor::Talk(_))
     }
 
+    /// A reply has started and the remainder budget is spent.
+    pub fn reply_settled(&self) -> bool {
+        let started = self
+            .log
+            .iter()
+            .any(|event| matches!(event, Event::SpeakStart { .. }));
+        started && !self.talking()
+    }
+
+    /// Silence frames after the input, so a short file can still yield
+    /// and the mouth can finish. `cap` is the runaway limit. 125 is 10 s.
+    pub fn follow(&mut self, cap: u32) -> Vec<FrameOut> {
+        let silence = [0i16; FRAME_SAMPLES];
+        let mut outs = Vec::new();
+        for _ in 0..cap {
+            if self.reply_settled() {
+                break;
+            }
+            match self.tick(&silence) {
+                Ok(frame) => outs.push(frame),
+                Err(_) => break,
+            }
+        }
+        outs
+    }
+
     pub fn t_ms(&self) -> u64 {
         self.t_ms
     }
@@ -760,5 +786,43 @@ mod tests {
                 ..
             } if mouth == "stub"
         )));
+    }
+
+    #[test]
+    fn silence_after_a_voiced_input_still_speaks_the_reply() {
+        let mut pcm = Vec::new();
+        let mut cues = Vec::new();
+        let mut phase = 0.0f32;
+        let words = ["where", "is", "the", "kettle"];
+        for (index, (hz, amp)) in strong_tail().iter().enumerate() {
+            let t = index as u64 * u64::from(FRAME_MS);
+            let shown = ((index / 2) + 1).min(words.len());
+            cues.push((t, words[..shown].join(" ")));
+            let mut frame = [0i16; FRAME_SAMPLES];
+            fill_tone(&mut frame, *hz, *amp, &mut phase);
+            pcm.push(frame);
+        }
+        let mut duplex = Duplex::new(
+            StubMouth::new(),
+            ScriptedPartials::new(cues),
+            PrefixIndex::fixture(),
+        );
+        for frame in &pcm {
+            duplex.tick(frame).unwrap();
+        }
+        assert!(
+            !duplex
+                .events()
+                .iter()
+                .any(|event| matches!(event, Event::SpeakStart { .. })),
+            "the reply started before the input ended"
+        );
+        let rest = duplex.follow(40);
+        assert!(rest.iter().any(|frame| frame.audible()));
+        assert!(duplex
+            .events()
+            .iter()
+            .any(|event| matches!(event, Event::SpeakStart { text, .. } if text == "The kettle")));
+        assert!(duplex.reply_settled());
     }
 }

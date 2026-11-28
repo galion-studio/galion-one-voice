@@ -141,6 +141,7 @@ impl Mouth for Box<dyn Mouth> {
 #[derive(Debug, Default)]
 pub struct StubMouth {
     cancels: u32,
+    renders: u64,
     first_audio_ms: Option<u64>,
 }
 
@@ -148,6 +149,7 @@ impl StubMouth {
     pub fn new() -> Self {
         Self {
             cancels: 0,
+            renders: 0,
             first_audio_ms: None,
         }
     }
@@ -159,6 +161,7 @@ impl StubMouth {
 
 impl Mouth for StubMouth {
     fn speak_chunk(&mut self, chunk: SpeakChunk<'_>) -> MouthChunk {
+        self.renders = self.renders.saturating_add(1);
         let started = std::time::Instant::now();
         if chunk.kind == ChunkKind::Speech && chunk.index == 0 {
             self.first_audio_ms = None;
@@ -192,6 +195,10 @@ impl Mouth for StubMouth {
         self.first_audio_ms = None;
     }
 
+    fn renders(&self) -> u64 {
+        self.renders
+    }
+
     fn name(&self) -> &str {
         "stub"
     }
@@ -222,6 +229,7 @@ mod tests {
         assert!(nod.audible());
         assert!(nod.peak() <= 110, "nod peak {}", nod.peak());
         assert_eq!(mouth.cancels(), 0);
+        assert_eq!(mouth.renders(), 2);
         mouth.cancel();
         assert_eq!(mouth.cancels(), 1);
     }

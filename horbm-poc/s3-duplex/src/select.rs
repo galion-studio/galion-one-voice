@@ -58,3 +58,40 @@ pub fn open_mouth(kind: MouthKind, dict: Option<&str>) -> Result<Box<dyn Mouth>,
         MouthKind::Piper => Ok(Box::new(LiveMouth::<NeuralMouth>::neural(Engine::Piper)?)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mouth::{ChunkKind, SpeakChunk};
+    use m1_mouth::Engine;
+
+    #[test]
+    fn matcha_speaks_when_the_voice_is_installed() {
+        if !m1_mouth::voice_files(Engine::Matcha).ready() {
+            eprintln!("matcha voice absent, synthesis not measured");
+            return;
+        }
+        let mut mouth = open_mouth(MouthKind::Matcha, None).expect("matcha");
+        let line = "The kettle is on the hob.";
+        let mut audible = false;
+        for index in 0..80 {
+            let chunk = mouth.speak_chunk(SpeakChunk {
+                text: line,
+                index,
+                kind: ChunkKind::Speech,
+            });
+            audible |= chunk.audible();
+            if mouth.first_audio_ms().is_some() && index > 2 && !mouth.speaking() {
+                break;
+            }
+            if mouth.first_audio_ms().is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        assert!(
+            mouth.first_audio_ms().is_some(),
+            "matcha worker produced no samples"
+        );
+        assert!(audible, "matcha produced no audible frame");
+    }
+}

@@ -219,6 +219,25 @@ pub fn first_clause(text: &str) -> (String, String) {
     }
 }
 
+/// Newlines and other whitespace become single spaces.
+/// sherpa logs U+000A when a newline reaches the text.
+pub fn normalize_tts(text: &str) -> String {
+    let mut out = String::new();
+    let mut gap = false;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            gap = true;
+            continue;
+        }
+        if gap && !out.is_empty() {
+            out.push(' ');
+        }
+        gap = false;
+        out.push(ch);
+    }
+    out
+}
+
 /// First neural chunk, then the rest.
 ///
 /// A comma, semicolon, or colon ends the chunk when the left side has
@@ -226,7 +245,8 @@ pub fn first_clause(text: &str) -> (String, String) {
 /// that leaves 3, 4, or 5 words, and if there is none, after the fifth
 /// word. Five words or fewer stay whole. This is not the two-word bench cut.
 pub fn clause_cut(text: &str) -> (String, String) {
-    let text = text.trim();
+    let cleaned = normalize_tts(text);
+    let text = cleaned.as_str();
     if text.is_empty() {
         return (String::new(), String::new());
     }
@@ -515,6 +535,11 @@ impl PiperMouth {
     }
 
     fn synth(&mut self, text: &str) -> Result<Vec<f32>, String> {
+        let cleaned = normalize_tts(text);
+        if cleaned.is_empty() {
+            return Err("synthesis text was empty".to_string());
+        }
+        let text = cleaned.as_str();
         let started = Instant::now();
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
         let first: std::sync::Arc<std::sync::Mutex<Option<std::time::Duration>>> =
@@ -729,6 +754,11 @@ mod tests {
             ("Right here.".into(), String::new())
         );
         assert_eq!(clause_cut("   "), (String::new(), String::new()));
+        assert_eq!(normalize_tts(" \nThe kettle\r\nis \n"), "The kettle is");
+        assert_eq!(
+            clause_cut("The kettle is\non the hob."),
+            ("The kettle is".into(), "on the hob.".into())
+        );
         assert_eq!(
             clause_cut("Well, I think the kettle is downstairs today."),
             (

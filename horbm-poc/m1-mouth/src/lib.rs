@@ -8,9 +8,9 @@ mod mouth;
 mod resample;
 
 pub use mouth::{
-    cap_threads, clause_cut, clause_list, data_dir, first_clause, voice_files, ChunkKind, Engine,
-    Mouth, MouthChunk, PiperMouth, SpeakChunk, VoiceFiles, BENCH_SENTENCES, FRAME_MS,
-    FRAME_SAMPLES, SAMPLE_RATE,
+    cap_threads, clause_cut, clause_list, data_dir, first_clause, normalize_tts, voice_files,
+    ChunkKind, Engine, Mouth, MouthChunk, PiperMouth, SpeakChunk, VoiceFiles, BENCH_SENTENCES,
+    FRAME_MS, FRAME_SAMPLES, SAMPLE_RATE,
 };
 
 /// Nearest rank. Same index as S2: `round((n - 1) * p)` on a sorted sample.

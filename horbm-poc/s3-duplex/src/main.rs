@@ -258,15 +258,11 @@ fn drain<M: Mouth, P: Partials>(
     logged: &mut usize,
     log: &mut dyn Write,
 ) -> Result<(), String> {
-    let silence = [0i16; FRAME_SAMPLES];
-    let mut guard = 0u32;
-    while duplex.talking() && guard < 125 {
-        let out = duplex
-            .tick(&silence)
-            .map_err(|got| format!("frame is {got} samples"))?;
-        spoken.extend_from_slice(&out.pcm);
+    // The input may end while the ear is still voiced. Keep the 80 ms clock
+    // running until the reply has started and the mouth has finished it.
+    for frame in duplex.follow(125) {
+        spoken.extend_from_slice(&frame.pcm);
         write_new(duplex.events(), logged, log)?;
-        guard += 1;
     }
     Ok(())
 }
