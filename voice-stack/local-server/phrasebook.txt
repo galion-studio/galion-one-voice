@@ -9,6 +9,10 @@
 #
 # "hello" is not listed. The smalltalk card alias already answers it,
 # and that greeting stays the card line. Add a line here to speak first.
+#
+# Who / what-are-you questions that are not an exact line still speak the
+# identity line below. The matcher is in src/phrasebook.rs. It does not
+# add a fact. "what is water" is not one of these lines.
 
 what's your name	I'm Galion.
 what is your name	I'm Galion.

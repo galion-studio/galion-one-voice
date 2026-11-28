@@ -242,7 +242,10 @@ impl KnowledgeCards {
                 in_title: true,
             });
         }
-        if terms.is_empty() {
+        // A cover needs one content word. "who are you" leaves "you", and
+        // "you" is not a content word, so it must not hit a "how are you"
+        // card. An exact title or alias already returned above.
+        if terms.is_empty() || strong == 0 {
             return None;
         }
         let mut lists: Vec<&[u32]> = Vec::with_capacity(terms.len());
@@ -336,8 +339,8 @@ impl CardFind {
     /// An exact title or alias is confident. A covering hit speaks only
     /// when a content word sits in the title or an alias. A word that
     /// appears only in the body is not enough, even on a short card.
-    /// "what's your name" against a verse fails this. "where is the kettle"
-    /// against a kettle title passes.
+    /// "who are you" and "what's your name" have no content word, so they
+    /// are not a cover. "where is the kettle" against a kettle title passes.
     pub fn confident(&self) -> bool {
         if self.phrase {
             return true;
@@ -1065,9 +1068,9 @@ fn push_token(out: &mut Vec<String>, cur: &mut String) {
     }
 }
 
-/// Content words that are too generic to make a long card a confident hit.
-/// "what's your name" is only these, so a verse that happens to contain
-/// them is not spoken.
+/// Not a content word. A cover needs one token outside this list.
+/// "who are you" is only "you" after stopwords, so it does not overlap a
+/// "how are you" card. "what's your name" is only these words too.
 fn is_strong_term(term: &str) -> bool {
     term.len() >= 3
         && !matches!(
@@ -1349,11 +1352,8 @@ mod tests {
         );
         std::fs::write(dir.join("horbm").join("fixture-hello.json"), hello).unwrap();
         let loaded = KnowledgeCards::load(&dir).unwrap();
-        let name = loaded.cards.find("what's your name").unwrap();
-        assert_eq!(name.id, "world.religion.quran-9-5");
-        assert!(!name.phrase);
-        assert_eq!(name.strong_terms, 0);
-        assert!(!name.confident());
+        assert!(loaded.cards.find("what's your name").is_none());
+        assert!(loaded.cards.find("who are you").is_none());
         let kettle = loaded.cards.find("where is the kettle").unwrap();
         assert_eq!(kettle.id, "fixture-kettle");
         assert!(kettle.confident());
@@ -1400,6 +1400,48 @@ mod tests {
         assert!(alias.confident());
         let exact = loaded.cards.find("hello");
         assert!(exact.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn who_are_you_does_not_cover_how_are_you_and_water_still_needs_its_word() {
+        let dir = temp_dir("you");
+        let mut hello = real_card(
+            "fixture-how-are-you",
+            "How are you",
+            "I am doing well today.",
+        );
+        hello = hello.replace(
+            "\"related\": []",
+            "\"related\": [],\n  \"aliases\": [\"how are you\"]",
+        );
+        std::fs::write(dir.join("horbm").join("fixture-how-are-you.json"), hello).unwrap();
+        let mut water = real_card(
+            "fixture-water",
+            "Water",
+            "Water is a liquid. It covers most of the Earth.",
+        );
+        water = water.replace(
+            "\"summary\": \"Water\"",
+            "\"summary\": \"Water is a liquid. It covers most of the Earth.\"",
+        );
+        water = water.replace(
+            "\"related\": []",
+            "\"related\": [],\n  \"aliases\": [\"water\"]",
+        );
+        std::fs::write(dir.join("horbm").join("fixture-water.json"), water).unwrap();
+        let loaded = KnowledgeCards::load(&dir).unwrap();
+        assert!(loaded.cards.find("who are you").is_none());
+        assert!(loaded.cards.find("so who are you").is_none());
+        let mood = loaded.cards.find("how are you").unwrap();
+        assert_eq!(mood.id, "fixture-how-are-you");
+        assert!(mood.phrase);
+        assert!(mood.confident());
+        let wet = loaded.cards.find("what is water").unwrap();
+        assert_eq!(wet.id, "fixture-water");
+        assert!(!wet.phrase);
+        assert!(wet.confident());
+        assert!(wet.gist.contains("It covers most of the Earth."));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

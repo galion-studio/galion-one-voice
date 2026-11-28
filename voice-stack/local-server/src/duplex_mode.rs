@@ -597,10 +597,12 @@ fn wire_brain(
             Ok(out) => {
                 host_answer.on_turn(heard, &out);
                 let id = speak_id(&out.sources, &out.reply);
+                // The log keeps `out.reply` (the full card). The mouth
+                // says the first sourced sentence of a card.
                 let text = if out.reply.trim().is_empty() {
                     horbm::UNKNOWN_REPLY.to_string()
                 } else {
-                    out.reply.clone()
+                    crate::brain::speech_text(&out.reply, &out.sources)
                 };
                 // A card is not one block. The loop speaks its first sentence
                 // from the prerender and streams the rest. The miss stays one piece.
