@@ -10,6 +10,7 @@
 //! No GPU, no socket, no paid API. Timing belongs on the laptop, not here.
 
 mod backchannel;
+mod barge;
 mod chimera_mouth;
 mod duplex;
 mod eot;
@@ -24,11 +25,13 @@ mod select;
 mod vosk;
 mod wav;
 
+pub use barge::{detector_status, DetectorStatus};
 pub use chimera_mouth::ChimeraSpeak;
 pub use duplex::{
     gap_ms, AnswerLine, DraftCard, Duplex, Event, FrameOut, PrefixHint, SpeechCut,
     SENTENCE_PAUSE_MS,
 };
+pub use m2_expressive::{resample_16_to_24, resample_24_to_16};
 pub use measure::{measure, measure_with, Report};
 pub use mouth::{ChunkKind, Mouth, MouthChunk, SpeakChunk, StubMouth};
 pub use partials::{Partials, ScriptedPartials};
@@ -37,7 +40,6 @@ pub use prosody::Ear;
 pub use select::{open_mouth, parse_mouth, MouthKind};
 pub use vosk::VoskPartials;
 pub use wav::{read_wav, write_wav, WavError};
-pub use m2_expressive::{resample_16_to_24, resample_24_to_16};
 
 /// Locked frame. `galion-conductor` `clock.rs` and `horbm-duplex` (`FRAME_MS`).
 pub const FRAME_MS: u32 = 80;

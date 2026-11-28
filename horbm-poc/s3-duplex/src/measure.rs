@@ -433,6 +433,7 @@ fn run(
     std::time::Duration,
 ) {
     let mouth = open_mouth(kind, None).expect("mouth");
+    crate::barge::tones_only();
     let mut duplex = Duplex::new(mouth, ScriptedPartials::new(cues), PrefixIndex::fixture());
     duplex.set_cut(kind.cut());
     let started = Instant::now();

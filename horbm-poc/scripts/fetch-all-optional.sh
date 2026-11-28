@@ -7,6 +7,7 @@
 #   libvosk and vosk-model-small-en-us-0.15     Apache-2.0, permissive
 #   sherpa-onnx and the Piper LJ Speech voice   Apache-2.0 code, public-domain voice, permissive
 #   espeak-ng-data inside the voice archive      GPL-3.0, restrictive; fetch-voice.sh deletes it
+#   Silero VAD v5.1.2 onnx                       MIT code and MIT weights, permissive
 #   prefix.fst / replies.fst / replies.pack      built locally; dialogue mix is research-only
 #                                                (CC BY-NC and CC BY-NC-SA are restrictive)
 #
@@ -17,6 +18,7 @@ cd "$ROOT"
 
 bash voice-stack/asr/scripts/fetch-models.sh
 sh horbm-poc/m1-mouth/scripts/fetch-voice.sh
+sh horbm-poc/scripts/fetch-silero.sh
 
 # Matcha is off unless --mouth matcha. Fetch it only when asked.
 if [ "${FETCH_MATCHA:-}" = "1" ]; then

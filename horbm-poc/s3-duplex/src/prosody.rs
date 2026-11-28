@@ -10,8 +10,9 @@ use crate::{FRAME_MS, FRAME_SAMPLES, SAMPLE_RATE};
 
 /// Loud enough to be a vowel, quiet enough to ignore a nod played back
 /// into a test. A full-scale sine of amplitude 400 has RMS ~283.
-/// About 0.006 of full scale. Browser echo cancellation was holding the
-/// live mic under this while a reply played, so barge-in never saw speech.
+/// About 0.006 of full scale. The duplex barge no longer uses this cut.
+/// `BargeEar` decides, after echo cancellation. This gate still marks a
+/// frame for the contour.
 pub(crate) const VOICE_RMS: f32 = 200.0;
 /// While voiced. Above `eot.toml` `pace_min_hz` (1.5) and steady, so a
 /// pace drop is not invented from the tone's zero crossings.
