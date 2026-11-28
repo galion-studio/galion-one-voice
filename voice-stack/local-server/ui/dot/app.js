@@ -200,8 +200,15 @@ async function toggleMic() {
     stopPlayback();
     return;
   }
+  // Same raw mic as / and /duplex. Browser echo cancellation ducks the mic
+  // while the reply plays, so barge-in never sees the overlap.
   const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+    audio: {
+      channelCount: 1,
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+    },
   });
   const ctx = ensureAudio();
   const source = ctx.createMediaStreamSource(stream);

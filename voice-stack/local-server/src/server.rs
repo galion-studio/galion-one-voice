@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -450,6 +450,82 @@ async fn favicon() -> impl IntoResponse {
     )
 }
 
+struct UiReport {
+    live: &'static str,
+    live_why: String,
+    barge: &'static str,
+    barge_why: String,
+}
+
+fn without_space(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// What the served pages actually do. Missing files stay off.
+fn ui_report(ui: &Path) -> UiReport {
+    let index = std::fs::read_to_string(ui.join("index.html")).ok();
+    let duplex = std::fs::read_to_string(ui.join("duplex.html")).ok();
+    let dot = std::fs::read_to_string(ui.join("dot/app.js")).ok();
+    let (live, live_why) = match index.as_deref() {
+        None => (
+            "off",
+            "index.html is not in the UI directory".to_string(),
+        ),
+        Some(text) if without_space(text).contains("PREVIEW_ONLY=false") => (
+            "on",
+            "Galion One page sets PREVIEW_ONLY false, so Talk opens the mic".to_string(),
+        ),
+        Some(_) => (
+            "off",
+            "PREVIEW_ONLY is not false, so the page leaves the mic off".to_string(),
+        ),
+    };
+    let mut pages = Vec::new();
+    if let Some(text) = index.as_deref() {
+        pages.push(("index.html", without_space(text).contains("echoCancellation:false")));
+    }
+    if let Some(text) = duplex.as_deref() {
+        pages.push(("duplex.html", without_space(text).contains("echoCancellation:false")));
+    }
+    if let Some(text) = dot.as_deref() {
+        pages.push(("dot/app.js", without_space(text).contains("echoCancellation:false")));
+    }
+    let (barge, barge_why) = if pages.is_empty() {
+        (
+            "off",
+            "no mic page in the UI directory".to_string(),
+        )
+    } else if pages.iter().all(|(_, off)| *off) {
+        let names: Vec<&str> = pages.iter().map(|(name, _)| *name).collect();
+        (
+            "on",
+            format!(
+                "browser echo cancellation is off in {} so a reply does not duck the mic",
+                names.join(", ")
+            ),
+        )
+    } else {
+        let names: Vec<&str> = pages
+            .iter()
+            .filter(|(_, off)| !*off)
+            .map(|(name, _)| *name)
+            .collect();
+        (
+            "off",
+            format!(
+                "{} still asks the browser to cancel echo, so barge-in cannot hear over the reply",
+                names.join(", ")
+            ),
+        )
+    };
+    UiReport {
+        live,
+        live_why,
+        barge,
+        barge_why,
+    }
+}
+
 fn health_json(
     bound: &str,
     voice_ref: &str,
@@ -458,9 +534,15 @@ fn health_json(
     prefix_index: &str,
     convo_replies: &str,
     convo_replies_count: u64,
+    ui_live_voice: &str,
+    ui_live_voice_why: &str,
+    ui_barge_in: &str,
+    ui_barge_in_why: &str,
 ) -> String {
     let prefix_index = if prefix_index == "on" { "on" } else { "off" };
     let convo_replies = if convo_replies == "on" { "on" } else { "off" };
+    let ui_live_voice = if ui_live_voice == "on" { "on" } else { "off" };
+    let ui_barge_in = if ui_barge_in == "on" { "on" } else { "off" };
     serde_json::json!({
         "ok": true,
         "schema": SCHEMA,
@@ -470,6 +552,10 @@ fn health_json(
         "prefix_index": prefix_index,
         "convo_replies": convo_replies,
         "convo_replies_count": convo_replies_count,
+        "ui_live_voice": ui_live_voice,
+        "ui_live_voice_why": ui_live_voice_why,
+        "ui_barge_in": ui_barge_in,
+        "ui_barge_in_why": ui_barge_in_why,
         "voice_ref": voice_ref,
         "samantha_ref": voice_ref,
         "vad": info.vad_backend,
@@ -492,6 +578,7 @@ async fn health(State(app): State<AppState>) -> impl IntoResponse {
         .lock()
         .map(|pipe| pipe.info())
         .unwrap_or_else(|err| err.into_inner().info());
+    let ui = ui_report(&app.ui);
     let body = health_json(
         &app.bound.to_string(),
         app.voice_ref.as_str(),
@@ -500,6 +587,10 @@ async fn health(State(app): State<AppState>) -> impl IntoResponse {
         app.prefix_index,
         app.convo_replies,
         app.convo_replies_count,
+        ui.live,
+        &ui.live_why,
+        ui.barge,
+        &ui.barge_why,
     );
     (
         StatusCode::OK,
@@ -1094,6 +1185,10 @@ mod tests {
             "off",
             "off",
             0,
+            "on",
+            "Galion One page sets PREVIEW_ONLY false, so Talk opens the mic",
+            "on",
+            "browser echo cancellation is off",
         );
         assert!(piper.contains("\"mouth\":\"piper\""));
         assert!(piper.contains("\"duplex\":false"));
@@ -1105,6 +1200,8 @@ mod tests {
         assert!(piper.contains("\"ok\":true"));
         assert!(piper.contains("\"convo_replies\":\"off\""));
         assert!(piper.contains("\"convo_replies_count\":0"));
+        assert!(piper.contains("\"ui_live_voice\":\"on\""));
+        assert!(piper.contains("\"ui_barge_in\":\"on\""));
         let s711 = health_json(
             "127.0.0.1:7881",
             "set",
@@ -1124,12 +1221,40 @@ mod tests {
             "on",
             "off",
             0,
+            "off",
+            "index.html is not in the UI directory",
+            "off",
+            "no mic page in the UI directory",
         );
         assert!(s711.contains("\"duplex\":true"));
         assert!(s711.contains("\"prefix_index\":\"on\""));
         assert!(s711.contains("\"mouth\":\"s711\""));
         assert!(s711.contains("\"voice\":\"s711\""));
         assert!(s711.contains("\"clone\":\"selected\""));
+        assert!(s711.contains("\"ui_live_voice\":\"off\""));
+        assert!(s711.contains("\"ui_barge_in\":\"off\""));
         assert!(!s711.contains("ljspeech"));
+    }
+
+    #[test]
+    fn shipped_pages_keep_live_voice_and_raw_mic() {
+        let ui = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+        let report = ui_report(&ui);
+        assert_eq!(report.live, "on", "{}", report.live_why);
+        assert_eq!(report.barge, "on", "{}", report.barge_why);
+        assert!(report.barge_why.contains("index.html"));
+        assert!(report.barge_why.contains("duplex.html"));
+        assert!(report.barge_why.contains("dot/app.js"));
+    }
+
+    #[test]
+    fn missing_ui_reports_the_mic_off() {
+        let dir = std::env::temp_dir().join(format!("galion-ui-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let report = ui_report(&dir);
+        assert_eq!(report.live, "off");
+        assert!(report.live_why.contains("index.html"));
+        assert_eq!(report.barge, "off");
+        assert!(report.barge_why.contains("no mic page"));
     }
 }

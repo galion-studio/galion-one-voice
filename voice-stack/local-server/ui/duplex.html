@@ -73,16 +73,26 @@ let phase = "off", gen = 0;
 let turnRows = [], openTurn = null, lastPartial = "";
 
 function msField(n){ return typeof n === "number" && isFinite(n) ? (n + " ms") : "not measured"; }
-function sourceOf(list, reply, cardId){
+function sourceOf(list, reply, cardId, named){
   const sources = Array.isArray(list) ? list.map(String) : [];
-  let fromCard = "", fromPack = "", miss = reply === "I don't know.";
+  let fromCard = "", fromPack = "", sawCard = false, sawPack = false, miss = reply === "I don't know.";
   for (const s of sources) {
-    if (s.indexOf("card:") === 0) fromCard = s.slice(5);
-    else if (s.indexOf("pack:") === 0 || s.indexOf("prefix:") === 0 || s.indexOf("dialogue:") === 0) fromPack = s.slice(s.indexOf(":") + 1);
-    else if (s === "honest:unknown" || s.indexOf("honest:") === 0) miss = true;
+    if (s === "card" || s.indexOf("card:") === 0) {
+      sawCard = true;
+      if (s.indexOf("card:") === 0) fromCard = s.slice(5);
+    } else if (s === "pack" || s.indexOf("pack:") === 0 || s.indexOf("prefix:") === 0 || s.indexOf("dialogue:") === 0) {
+      sawPack = true;
+      const cut = s.indexOf(":");
+      if (cut >= 0) fromPack = s.slice(cut + 1);
+    } else if (s === "miss" || s === "honest:unknown" || s.indexOf("honest:") === 0) miss = true;
   }
-  if (fromCard) return { source: "card", card: fromCard };
-  if (fromPack) return { source: "pack", card: fromPack || cardId || "" };
+  if (!sawCard && !sawPack && (named === "pack" || named === "card" || named === "miss")) {
+    if (named === "pack") sawPack = true;
+    else if (named === "card") sawCard = true;
+    else miss = true;
+  }
+  if (sawCard) return { source: "card", card: fromCard || cardId || "" };
+  if (sawPack) return { source: "pack", card: fromPack || cardId || "" };
   if (miss) return { source: "miss", card: cardId || "" };
   if (cardId) return { source: "card", card: cardId };
   return null;
@@ -117,7 +127,7 @@ function noteTurn(msg){
   if (msg.type === "turn") {
     const row = ensureTurn();
     if (typeof msg.reply === "string" && msg.reply) row.reply = msg.reply;
-    const got = sourceOf(msg.sources, row.reply, row.card);
+    const got = sourceOf(msg.sources, row.reply, row.card, msg.source);
     if (got) { row.source = got.source; if (got.card) row.card = got.card; }
     renderLog();
     return;

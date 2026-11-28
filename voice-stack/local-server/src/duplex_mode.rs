@@ -44,6 +44,23 @@ impl Partials for Ear {
             Ear::Silent => String::new(),
         }
     }
+
+    /// The trait default returns an empty string. Vosk already holds the
+    /// line and must clear the recognizer, or the next take appends.
+    fn finish_utterance(&mut self) -> String {
+        match self {
+            Ear::Vosk(ear) => ear.finish_utterance(),
+            Ear::Silent => String::new(),
+        }
+    }
+
+    /// The trait default does nothing. `begin_take` and `end_take` call
+    /// this so a shared recognizer does not keep the previous ramble.
+    fn reset(&mut self) {
+        if let Ear::Vosk(ear) = self {
+            ear.reset();
+        }
+    }
 }
 
 struct Note {

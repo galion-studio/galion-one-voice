@@ -18,7 +18,9 @@
      V1 voice pipeline (supersedes the UX-01 "no raw audio leaves the page" note, per Maciej):
        mic level  → POST /mic  {rms,t[,playing]} every ~80 ms (drives the dot, unchanged)
        mic audio  → WS /v1/samantha, 16 kHz frames into the in-process horbm-poc duplex loop.
-                    24 kHz slices play as they arrive. GET /health "duplex":false falls back
+                    24 kHz slices play as they arrive. The mic is opened with browser echo
+                    cancellation, noise suppression, and auto gain off, so a reply does not
+                    duck the mic. GET /health "duplex":false falls back
                     to POST /turn (16 kHz wav, on-device VAD: 640 ms under the recent speech,
                     or ?eot=400..800). That end is the auto-record. proceedTurn posts the same
                     /turn with X-Galion-Proceed: auto. Headers: X-Turn-Id, X-Sample-Rate,
@@ -31,9 +33,9 @@
      the mic. Space does the same when the user is not typing in a field.
      The log lists each turn: heard, source (pack, card, or miss), card id,
      reply, ttfa, and gap. A missing time is "not measured".
-     The page does not use the browser speech engine. PREVIEW_ONLY is the default:
-     a tap on the mark plays /preview/voice-preview from start to end. Live voice,
-     getUserMedia, VAD, and barge-in stay off until that flag is flipped.
+     The page does not use the browser speech engine. This served copy sets
+     PREVIEW_ONLY false, so Talk opens the live mic. ?preview=1 still plays
+     /preview/voice-preview from start to end.
      Owner t653u: the voice surface is still one dot. The canvas draws no text,
      persona names, or transcript. Preview captions are the HTML line in the shell.
      The Galion One shell (hero, prompt, footer) sits over that dot. It is the
@@ -241,9 +243,8 @@ let capNode=null, capSink=null, capRatio=1, capPos=0, capFrame=new Float32Array(
 let vadFloor=0.003, vadOn=false, vadRun=0, vadQuiet=0, vadSpeechMs=0, uttMs=0, uttBarge=false, speechLevel=0;
 let preroll=[], utt=[], turnSeq=0;
 let playSrc=null, playId=null, playing=false, seenReplies=new Set();
-// Pre-rendered preview. PREVIEW_ONLY keeps live voice, the mic, VAD, and barge-in
-// off. The <audio> element is in the document from the start so play() runs inside
-// the tap. Flip this when a live session is ready to open.
+// Live voice is on. PREVIEW_ONLY false opens the mic. ?preview=1 still plays
+// the clip. The <audio> element stays in the document so play() can run inside a tap.
 const PREVIEW_ONLY=false;
 const LIVE_SESSION_MS=1500;
 function assetUrl(path){
@@ -811,8 +812,11 @@ async function enableMic(opts){
   ensureAudio();
   if(productIsOne()) playSound("wake");
   const duplexProbe=probeDuplex();
+  // Echo cancellation, noise suppression, and auto gain duck the mic while the
+  // reply plays, so the server never saw energy and barge-in did not fire.
+  // The server drops a frame that matches the mouth it just played.
   const gum=navigator.mediaDevices.getUserMedia({
-    audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1},
+    audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1},
     video:false
   });
   try{
@@ -1041,7 +1045,7 @@ async function sendText(text){
     if(!r.ok){ turnsInFlight=Math.max(0,turnsInFlight-1); showErr("Message failed ("+r.status+")."); return false; }
     const j=await r.json();
     showErr("");
-    noteTurn({type:"turn",heard:t,reply:(j&&typeof j.reply==="string")?j.reply:"",sources:(j&&j.reply==="I don't know.")?["honest:unknown"]:[]});
+    noteTurn({type:"turn",heard:t,reply:(j&&typeof j.reply==="string")?j.reply:"",source:(j&&typeof j.source==="string")?j.source:"",sources:(j&&j.reply==="I don't know.")?["honest:unknown"]:[]});
     if(j&&j.persona) cv.dataset.persona=j.persona;
     if(j&&j.mood&&MOOD[j.mood]){
       if(!latest) latest={radius:R.idle,t_ms:0};
@@ -1122,16 +1126,26 @@ function playDuplexPcm(pcm,rate){
 }
 let turnRows=[], openTurn=null, lastPartial="";
 function msField(n){ return typeof n==="number"&&isFinite(n)?(n+" ms"):"not measured"; }
-function sourceOf(sources, reply, cardId){
+function sourceOf(sources, reply, cardId, named){
   const list=Array.isArray(sources)?sources.map(String):[];
-  let fromCard="", fromPack="", miss=reply==="I don't know.";
+  let fromCard="", fromPack="", sawCard=false, sawPack=false, miss=reply==="I don't know.";
   for(const s of list){
-    if(s.indexOf("card:")===0) fromCard=s.slice(5);
-    else if(s.indexOf("pack:")===0||s.indexOf("prefix:")===0||s.indexOf("dialogue:")===0) fromPack=s.slice(s.indexOf(":")+1);
-    else if(s==="honest:unknown"||s.indexOf("honest:")===0) miss=true;
+    if(s==="card"||s.indexOf("card:")===0){
+      sawCard=true;
+      if(s.indexOf("card:")===0) fromCard=s.slice(5);
+    }else if(s==="pack"||s.indexOf("pack:")===0||s.indexOf("prefix:")===0||s.indexOf("dialogue:")===0){
+      sawPack=true;
+      const cut=s.indexOf(":");
+      if(cut>=0) fromPack=s.slice(cut+1);
+    }else if(s==="miss"||s==="honest:unknown"||s.indexOf("honest:")===0) miss=true;
   }
-  if(fromCard) return {source:"card", card:fromCard};
-  if(fromPack) return {source:"pack", card:fromPack||cardId||""};
+  if(!sawCard&&!sawPack&&(named==="pack"||named==="card"||named==="miss")){
+    if(named==="pack") sawPack=true;
+    else if(named==="card") sawCard=true;
+    else miss=true;
+  }
+  if(sawCard) return {source:"card", card:fromCard||cardId||""};
+  if(sawPack) return {source:"pack", card:fromPack||cardId||""};
   if(miss) return {source:"miss", card:cardId||""};
   if(cardId) return {source:"card", card:cardId};
   return null;
@@ -1167,7 +1181,7 @@ function noteTurn(msg){
     const row=ensureTurn();
     if(typeof msg.heard==="string"&&msg.heard) row.heard=msg.heard;
     if(typeof msg.reply==="string"&&msg.reply) row.reply=msg.reply;
-    const got=sourceOf(msg.sources, row.reply, row.card);
+    const got=sourceOf(msg.sources, row.reply, row.card, msg.source);
     if(got){ row.source=got.source; if(got.card) row.card=got.card; }
     renderLog();
     if(typeof msg.heard==="string"&&msg.heard) closeTurn();

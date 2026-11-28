@@ -91,8 +91,11 @@ Exit 0 means the process was stopped with Ctrl-C. Exit 1 means the
 toolchain, an env var, or the build failed, or the server returned an error.
 
 `GET http://127.0.0.1:7882/health` includes `"duplex": true` or `false`,
-`"prefix_index": "on"` or `"off"`, and `"convo_replies": "on"` or `"off"`
-with `"convo_replies_count"`.
+`"prefix_index": "on"` or `"off"`, `"convo_replies": "on"` or `"off"`
+with `"convo_replies_count"`, `"ui_live_voice"`, and `"ui_barge_in"`.
+Each of those last two is `"on"` or `"off"` and has a `_why` string.
+`ui_barge_in` is `"on"` when `/`, `/duplex`, and `/dot/` open the mic
+with browser echo cancellation off.
 
 ## Smoke, before the mic
 

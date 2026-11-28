@@ -222,6 +222,12 @@ async fn companion_socket() {
     assert!(index.body.contains("data-mark=\"orb\""));
     assert!(index.body.contains("/v1/dot"));
     assert!(index.body.contains("PREVIEW_ONLY=false"));
+    assert!(index.body.contains("echoCancellation:false"));
+    assert!(index.body.contains("id=\"talk\""));
+    let duplex_page = http(addr, "GET", "/duplex", "").await;
+    assert_eq!(duplex_page.status, 200, "{}", duplex_page.body);
+    assert!(duplex_page.body.contains("id=\"talk\""));
+    assert!(duplex_page.body.replace(' ', "").contains("echoCancellation:false"));
     let dot_page = http(addr, "GET", "/dot/", "").await;
     assert_eq!(dot_page.status, 200, "{}", dot_page.body);
     assert!(dot_page.body.contains("app.js"));
