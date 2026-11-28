@@ -1,5 +1,5 @@
-# CHIMERA's crate is edition 2024, which needs rustc 1.85 or newer.
-# 1.83 (this repo's older default on some machines) cannot compile it.
+# CHIMERA (edition 2024, let-chains) needs rustc 1.88 or newer.
+# 1.83 cannot compile it. Pinned to the stable both S1 and S2 measured.
 
 [toolchain]
 channel = "1.100.1"
