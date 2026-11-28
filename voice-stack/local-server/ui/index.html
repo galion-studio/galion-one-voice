@@ -17,11 +17,10 @@
      The arcs never tint the #F5F5F7 disc.
      V1 voice pipeline (supersedes the UX-01 "no raw audio leaves the page" note, per Maciej):
        mic level  → POST /mic  {rms,t[,playing]} every ~80 ms (drives the dot, unchanged)
-       utterance  → POST /turn  audio/wav (16 kHz mono 16-bit PCM), cut on-device by VAD
-                    (~640 ms quiet after speech). That end is the auto-record. proceedTurn
-                    posts the same /turn with X-Galion-Proceed: auto. No second page.
-                    Headers: X-Turn-Id, X-Sample-Rate, X-Barge-In, X-Galion-Proceed.
-       reply      ← /dot JSON gains reply:{id,url,ms[,hub_texture]}; page fetches the WAV and plays it through
+       mic audio  → WS /v1/samantha, 16 kHz frames into the in-process horbm-poc duplex loop.
+                    24 kHz slices play as they arrive. GET /health "duplex":false falls back
+                    to POST /turn (16 kHz wav, on-device VAD, same headers as before).
+       reply      ← duplex slices on the socket, or /dot reply:{id,url,ms[,hub_texture]} on the fallback; the page plays that WAV through
                     (hub_texture:true = the Jarvis hub bed is mixed into that WAV; body[data-hub-texture]),
                     the AudioContext unlocked by the tap. User speech during playback = barge-in:
                     playback stops at once and the new utterance is captured.
@@ -222,6 +221,8 @@ let emV=0.30, emA=0.35, emLean=0, liveLp=0;
 let playAn=null, playData=null;
 let sessionToken="";
 let hearReplies=false;
+let voiceWs=null, dxSeq=0, dxFrame=[], dxCarry=0, dxHold=null, dxNextAt=0, dxSources=[], dxWorkletReady=false;
+const DX_FRAME=1280;
 
 function sessionHeaders(extra){
   const h={"ngrok-skip-browser-warning":"1"};
@@ -636,7 +637,8 @@ function tickMic(){
   for(let i=0;i<micData.length;i++){const v=(micData[i]-128)/128; sum+=v*v;}
   micRms=Math.sqrt(sum/micData.length);
   micFloor=micRms<micFloor?0.7*micFloor+0.3*micRms:micFloor+0.002*(micRms-micFloor);
-  // Level for the dot (audio itself goes to /turn). One POST at a time so a slow link never queues up.
+  // Level for the dot. Duplex audio goes out on the socket; the fallback posts /v1/turn.
+  // One POST at a time so a slow link never queues up.
   if(!micPosting){
     micPosting=true;
     const lv={rms:+micRms.toFixed(4),t:Date.now()}; if(playing) lv.playing=playId;
@@ -656,6 +658,13 @@ function syncVoice(){
 }
 function stopMic(){
   micState="off";
+  if(voiceWs){
+    try{ if(voiceWs.readyState===1) voiceWs.send(JSON.stringify({schema:"galion-samantha-ws/1",type:"stop"})); }catch(e){}
+    try{ voiceWs.onclose=null; voiceWs.close(); }catch(e){}
+    voiceWs=null;
+  }
+  stopDuplexPlay();
+  dxFrame=[]; dxCarry=0; dxHold=null;
   if(micStream){
     micStream.getTracks().forEach(t=>{ try{t.stop();}catch(e){} });
     micStream=null;
@@ -726,6 +735,7 @@ async function enableMic(opts){
   // the gesture already created so iOS Safari, Android Chrome, and desktop can play later.
   ensureAudio();
   if(productIsOne()) playSound("wake");
+  const duplexProbe=probeDuplex();
   const gum=navigator.mediaDevices.getUserMedia({
     audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1},
     video:false
@@ -746,7 +756,13 @@ async function enableMic(opts){
     hideHint();
     showErr("");
     tickMic();
-    startCapture(src).catch(()=>showErr("Speech capture unavailable — level only."));
+    const useDuplex=await duplexProbe;
+    if(gen!==voiceGen||micState!=="on"){
+      if(micState==="on"&&gen!==voiceGen) stopMic();
+      return;
+    }
+    if(useDuplex) startDuplex(src,gen);
+    else startCapture(src).catch(()=>showErr("Speech capture unavailable — level only."));
   }catch(e){
     gum.then(s=>dropStream(s)).catch(()=>{});
     if(opts.fallbackPreview){
@@ -954,7 +970,123 @@ async function sendText(text){
   return true;
 }
 
-// ───────────────────────── Voice pipeline: capture → VAD → /turn, reply playback ─────────────────
+// ───────────────────────── Voice: duplex socket, else capture → VAD → /turn ─────────────────
+// Default path streams 16 kHz frames on WS /v1/samantha. The server runs
+// horbm-poc Duplex::tick and sends 24 kHz slices back. "duplex":false on
+// GET /health keeps the finished-take POST /v1/turn path.
+function probeDuplex(){
+  return fetch("/health",{cache:"no-store",headers:{"ngrok-skip-browser-warning":"1"}})
+    .then(r=>r.ok?r.json():null)
+    .then(j=>!(j&&j.duplex===false))
+    .catch(()=>true);
+}
+const DX_WORKLET=`class GvDx extends AudioWorkletProcessor{
+  process(ins){const c=ins[0]&&ins[0][0];if(c&&c.length)this.port.postMessage(c.slice(0));return true;}}
+registerProcessor("gv-dx",GvDx);`;
+function stopDuplexPlay(){
+  for(const s of dxSources){ try{s.onended=null; s.stop(0);}catch(e){} try{s.disconnect();}catch(e){} }
+  dxSources=[]; dxNextAt=0;
+  if(playId==="duplex"){ playing=false; playId=null; }
+}
+function sendDx(samples){
+  if(!voiceWs||voiceWs.readyState!==1){ dxHold=samples; return; }
+  const buf=new ArrayBuffer(8+samples.length*2), view=new DataView(buf);
+  view.setUint8(0,0x47); view.setUint8(1,0x53); view.setUint8(2,1);
+  view.setUint8(3,0); view.setUint8(4,1);
+  dxSeq=(dxSeq+1)&65535; view.setUint16(6,dxSeq,true);
+  for(let i=0;i<samples.length;i++) view.setInt16(8+i*2,samples[i],true);
+  voiceWs.send(buf);
+}
+function pushDuplexMic(input,inRate){
+  if(micState!=="on") return;
+  const step=inRate/16000; let pos=dxCarry;
+  while(pos<input.length){
+    const i=Math.floor(pos), frac=pos-i;
+    const a=input[i]||0, b=input[Math.min(i+1,input.length-1)]||a;
+    const s=Math.max(-1,Math.min(1,a+(b-a)*frac));
+    dxFrame.push((s*32767)|0);
+    if(dxFrame.length===DX_FRAME){ sendDx(dxFrame); dxFrame=[]; }
+    pos+=step;
+  }
+  dxCarry=pos-input.length;
+}
+function decodeDx(buf){
+  if(!(buf instanceof ArrayBuffer)||buf.byteLength<8) return null;
+  const view=new DataView(buf);
+  if(view.getUint8(0)!==0x47||view.getUint8(1)!==0x53||view.getUint8(2)!==1) return null;
+  const dir=view.getUint8(3), rate=view.getUint8(4)===0?24000:16000;
+  const n=(buf.byteLength-8)/2;
+  if(n!==Math.floor(n)||n<=0) return null;
+  const pcm=new Int16Array(n);
+  for(let i=0;i<n;i++) pcm[i]=view.getInt16(8+i*2,true);
+  return {dir,rate,pcm};
+}
+function playDuplexPcm(pcm,rate){
+  if(!micCtx||!pcm.length||!ensurePlayTap()) return;
+  if(micCtx.state==="suspended") micCtx.resume().catch(()=>{});
+  const buf=micCtx.createBuffer(1,pcm.length,rate), ch=buf.getChannelData(0);
+  for(let i=0;i<pcm.length;i++) ch[i]=pcm[i]/32768;
+  const src=micCtx.createBufferSource(); src.buffer=buf; src.connect(playAn);
+  const when=Math.max(micCtx.currentTime, dxNextAt);
+  src.start(when); dxNextAt=when+buf.duration;
+  dxSources.push(src); playing=true; playId="duplex"; turnsInFlight=0;
+  src.onended=()=>{
+    const at=dxSources.indexOf(src); if(at>=0) dxSources.splice(at,1);
+    if(!dxSources.length&&playId==="duplex"){ playing=false; playId=null; dxNextAt=0; }
+  };
+}
+function onDuplexMessage(ev){
+  if(typeof ev.data==="string"){
+    let msg; try{ msg=JSON.parse(ev.data); }catch(e){ return; }
+    if(msg.type==="duplex"&&msg.event==="barge_in"){ stopDuplexPlay(); turnsInFlight=0; return; }
+    if(msg.type==="duplex"&&msg.event==="eot"&&!playing){ turnsInFlight=1; return; }
+    if(msg.type==="duplex"&&(msg.event==="speak_start"||msg.event==="first_audio")){ turnsInFlight=0; return; }
+    if(msg.type==="dot"&&msg.state==="idle") turnsInFlight=0;
+    return;
+  }
+  const frame=decodeDx(ev.data);
+  if(!frame||frame.dir!==1) return;
+  playDuplexPcm(frame.pcm, frame.rate);
+}
+async function startDuplex(src,gen){
+  const ctx=micCtx;
+  if(!(ctx&&ctx.audioWorklet&&window.AudioWorkletNode)){
+    startCapture(src).catch(()=>showErr("Speech capture unavailable — level only."));
+    return;
+  }
+  dxFrame=[]; dxCarry=0; dxHold=null;
+  try{
+    if(!dxWorkletReady){
+      const url=URL.createObjectURL(new Blob([DX_WORKLET],{type:"application/javascript"}));
+      await ctx.audioWorklet.addModule(url); URL.revokeObjectURL(url);
+      dxWorkletReady=true;
+    }
+    if(gen!==voiceGen||micState!=="on") return;
+    if(!capSink){ capSink=ctx.createGain(); capSink.gain.value=0; capSink.connect(ctx.destination); }
+    capNode=new AudioWorkletNode(ctx,"gv-dx");
+    capNode.port.onmessage=e=>pushDuplexMic(e.data, ctx.sampleRate);
+    src.connect(capNode); capNode.connect(capSink);
+  }catch(e){
+    startCapture(src).catch(()=>showErr("Speech capture unavailable — level only."));
+    return;
+  }
+  const ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/v1/samantha");
+  voiceWs=ws; ws.binaryType="arraybuffer";
+  let opened=false;
+  ws.onopen=()=>{
+    opened=true;
+    ws.send(JSON.stringify({schema:"galion-samantha-ws/1",type:"hello",session:sessionToken||null}));
+    if(dxHold){ const held=dxHold; dxHold=null; sendDx(held); }
+  };
+  ws.onmessage=onDuplexMessage;
+  ws.onclose=()=>{
+    if(voiceWs===ws) voiceWs=null;
+    if(!opened&&micState==="on"&&gen===voiceGen){
+      if(capNode){ try{capNode.disconnect();}catch(e){} capNode=null; }
+      startCapture(src).catch(()=>{});
+    }
+  };
+}
 // Silent one-sample buffer played inside the gesture: the classic iOS "unlock".
 function ensureAudio(){
   try{
@@ -1115,6 +1247,7 @@ function ensurePlayTap(){
   return true;
 }
 function stopPlayback(){
+  stopDuplexPlay();
   const s=playSrc; playSrc=null; playing=false; playId=null;
   if(s){ try{s.onended=null; s.stop(0);}catch(e){} try{s.disconnect();}catch(e){} }
 }
