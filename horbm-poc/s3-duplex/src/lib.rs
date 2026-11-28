@@ -29,6 +29,7 @@ pub use duplex::{
     gap_ms, AnswerLine, DraftCard, Duplex, Event, FrameOut, PrefixHint, SpeechCut,
     SENTENCE_PAUSE_MS,
 };
+pub use eot::snap_sentence_ms;
 pub use measure::{measure, measure_with, Report};
 pub use mouth::{ChunkKind, Mouth, MouthChunk, SpeakChunk, StubMouth};
 pub use partials::{Partials, ScriptedPartials};

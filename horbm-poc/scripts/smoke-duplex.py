@@ -6,11 +6,15 @@ arrive is printed as "not measured". Mood frames every 80 ms are ignored.
 The run ends on reply_done, on barge_in when --barge is set, or at 15 s.
 
 Usage:
-  smoke-duplex.py WAV [--port 7881] [--barge WAV]
+  smoke-duplex.py WAV [--port 7882] [--barge WAV]
+
+Prints the worker/frame clocks and the client wall clocks. A missing
+field is "not measured". Port 7881 is refused so this cannot touch the
+live service.
 
 Exit:
-  0  the socket accepted the wav and the three fields were printed
-  1  could not connect or the handshake failed
+  0  the socket accepted the wav and the fields were printed
+  1  could not connect, the handshake failed, or the port was 7881
   2  the wav could not be read
   3  --barge was set and no barge_in event arrived
 """
@@ -106,6 +110,26 @@ def ws_recv(sock):
     return opcode, payload
 
 
+def rms(samples):
+    if not samples:
+        return 0.0
+    total = 0
+    for sample in samples:
+        total += sample * sample
+    return (total / len(samples)) ** 0.5
+
+
+def speaker_pcm(payload):
+    if len(payload) < 8 or payload[0] != 71 or payload[1] != 83 or payload[2] != 1:
+        return None
+    if payload[3] != 1:
+        return None
+    count = (len(payload) - 8) // 2
+    if count <= 0:
+        return None
+    return struct.unpack("<" + "h" * count, payload[8 : 8 + count * 2])
+
+
 def pcm_frame(samples, seq):
     body = struct.pack("<" + "h" * len(samples), *samples)
     # GS, version 1, mic, 16 kHz
@@ -128,9 +152,12 @@ def chunks(samples):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("wav")
-    parser.add_argument("--port", type=int, default=7881)
+    parser.add_argument("--port", type=int, default=7882)
     parser.add_argument("--barge")
     args = parser.parse_args()
+    if args.port == 7881:
+        print("smoke-duplex: port 7881 is the live service; use 7882", file=sys.stderr)
+        return 1
     samples = read_wav(args.wav)
     if samples is None:
         return 2
@@ -167,6 +194,12 @@ def main():
     barge_ms = None
     speak = False
     reply_done = False
+    allow_speech = False
+    last_speech = None
+    interrupt_at = None
+    heard_gap = None
+    heard_first = None
+    heard_stop = None
     seq = 0
     sock.settimeout(0.05)
     deadline = time.monotonic() + 15.0
@@ -175,7 +208,7 @@ def main():
     barge_sent = False
 
     def take_text(payload):
-        nonlocal first_audio, gap, barge_ms, speak, reply_done
+        nonlocal first_audio, gap, barge_ms, speak, reply_done, allow_speech, heard_stop
         try:
             event = json.loads(payload.decode())
         except json.JSONDecodeError:
@@ -183,15 +216,33 @@ def main():
         if event.get("type") != "duplex":
             return
         name = event.get("event")
+        if name == "eot":
+            allow_speech = False
+        if name == "backchannel":
+            allow_speech = False
         if name == "first_audio" and first_audio is None:
             first_audio = event.get("first_audio_ms")
         if name == "speak_start" and gap is None:
             gap = event.get("gap_ms")
             speak = True
+            allow_speech = True
         if name == "barge_in" and barge_ms is None:
             barge_ms = event.get("stop_ms")
+            if interrupt_at is not None and heard_stop is None:
+                heard_stop = round((time.monotonic() - interrupt_at) * 1000)
         if name == "reply_done":
             reply_done = True
+
+    def take_audio(payload):
+        nonlocal heard_gap, heard_first
+        if heard_gap is not None or not allow_speech or last_speech is None:
+            return
+        samples = speaker_pcm(payload)
+        if not samples or not any(sample != 0 for sample in samples):
+            return
+        delta = round((time.monotonic() - last_speech) * 1000)
+        heard_gap = delta
+        heard_first = delta
 
     def pump():
         while True:
@@ -204,13 +255,20 @@ def main():
             opcode, payload = msg
             if opcode == 1:
                 take_text(payload)
+            elif opcode == 2:
+                take_audio(payload)
 
     while time.monotonic() < deadline:
         if pending and not (barge and speak and not barge_sent):
+            frame = pending.pop(0)
+            if rms(frame) >= 200 and not speak:
+                last_speech = time.monotonic()
             seq += 1
-            ws_send(sock, 2, pcm_frame(pending.pop(0), seq))
+            ws_send(sock, 2, pcm_frame(frame, seq))
         elif barge and speak and not barge_sent:
             for frame in barge_frames:
+                if rms(frame) >= 200 and interrupt_at is None:
+                    interrupt_at = time.monotonic()
                 seq += 1
                 ws_send(sock, 2, pcm_frame(frame, seq))
                 pump()
@@ -224,6 +282,15 @@ def main():
             break
         if not pending and not barge and reply_done:
             break
+    heard = {"type": "heard"}
+    if heard_gap is not None:
+        heard["heard_gap_ms"] = heard_gap
+        heard["heard_first_audio_ms"] = heard_first
+    if heard_stop is not None:
+        heard["heard_stop_ms"] = heard_stop
+    if len(heard) > 1:
+        ws_send(sock, 1, json.dumps(heard).encode())
+        pump()
     sock.close()
 
     def show(name, value):
@@ -233,8 +300,14 @@ def main():
             print(f"{name}={value}")
 
     show("first_audio_ms", first_audio)
+    print("first_audio_clock=worker")
     show("gap_ms", gap)
+    print("gap_clock=frame")
     show("barge_ms", barge_ms)
+    print("stop_clock=frame")
+    show("heard_gap_ms", heard_gap)
+    show("heard_first_audio_ms", heard_first)
+    show("heard_stop_ms", heard_stop)
     if args.barge and barge_ms is None:
         return 3
     return 0

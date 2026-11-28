@@ -216,6 +216,23 @@ pub fn pong_json() -> String {
     format!("{{\"schema\":\"{SCHEMA}\",\"type\":\"pong\"}}")
 }
 
+/// Browser wall clock. Missing fields are null, never a made-up zero.
+pub fn heard_json(gap_ms: Option<u64>, first_audio_ms: Option<u64>, stop_ms: Option<u64>) -> String {
+    format!(
+        "{{\"schema\":\"{SCHEMA}\",\"type\":\"duplex\",\"event\":\"heard\",\"gap_clock\":\"wall\",\"heard_gap_ms\":{},\"heard_first_audio_ms\":{},\"heard_stop_ms\":{}}}",
+        json_ms(gap_ms),
+        json_ms(first_audio_ms),
+        json_ms(stop_ms)
+    )
+}
+
+fn json_ms(ms: Option<u64>) -> String {
+    match ms {
+        Some(ms) => ms.to_string(),
+        None => "null".into(),
+    }
+}
+
 /// Idle thought. `verb` is the outbound intent token. `lean` is the dialogue
 /// lean. `slots` are motive tokens. There is no sentence in this frame.
 pub fn inner_json(
@@ -326,6 +343,12 @@ pub enum ClientControl {
         remember: Option<bool>,
         share: Option<bool>,
     },
+    /// Wall-clock stamps from the page. Absent fields were not measured.
+    Heard {
+        heard_gap_ms: Option<u64>,
+        heard_first_audio_ms: Option<u64>,
+        heard_stop_ms: Option<u64>,
+    },
     Unknown {
         kind: String,
     },
@@ -362,6 +385,11 @@ pub fn parse_client(text: &str) -> Result<ClientControl, String> {
             remember: v.get("remember").and_then(Value::as_bool),
             share: v.get("share").and_then(Value::as_bool),
         }),
+        "heard" => Ok(ClientControl::Heard {
+            heard_gap_ms: opt_ms(&v, "heard_gap_ms")?,
+            heard_first_audio_ms: opt_ms(&v, "heard_first_audio_ms")?,
+            heard_stop_ms: opt_ms(&v, "heard_stop_ms")?,
+        }),
         "" => Err("type".into()),
         other => Ok(ClientControl::Unknown {
             kind: other
@@ -370,6 +398,18 @@ pub fn parse_client(text: &str) -> Result<ClientControl, String> {
                 .take(40)
                 .collect(),
         }),
+    }
+}
+
+fn opt_ms(v: &Value, key: &str) -> Result<Option<u64>, String> {
+    match v.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .or_else(|| n.as_f64().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f.round() as u64))
+            .map(Some)
+            .ok_or_else(|| key.to_string()),
+        _ => Err(key.to_string()),
     }
 }
 
@@ -435,6 +475,27 @@ mod tests {
         assert_eq!(parsed["lean"], "hold");
         assert_eq!(parsed["slots"][0], "heard");
         assert!(parsed.get("reply").is_none());
+    }
+
+    #[test]
+    fn heard_keeps_a_missing_stamp_null() {
+        let parsed = parse_client("{\"type\":\"heard\",\"heard_gap_ms\":240}").unwrap();
+        match parsed {
+            ClientControl::Heard {
+                heard_gap_ms,
+                heard_first_audio_ms,
+                heard_stop_ms,
+            } => {
+                assert_eq!(heard_gap_ms, Some(240));
+                assert_eq!(heard_first_audio_ms, None);
+                assert_eq!(heard_stop_ms, None);
+            }
+            other => panic!("heard parsed as {other:?}"),
+        }
+        let line = heard_json(Some(240), Some(240), None);
+        assert!(line.contains("\"heard_gap_ms\":240"));
+        assert!(line.contains("\"heard_stop_ms\":null"));
+        assert!(line.contains("\"gap_clock\":\"wall\""));
     }
 
     #[test]

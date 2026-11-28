@@ -48,7 +48,7 @@ fn real_main() -> Result<(), String> {
                      Duplex reads GALION_HORBM_KNOWLEDGE, GALION_VOSK_MODEL, and HORBM_DATA.\n\
                      GALION_VOSK_MODEL stays the small model unless you point it at another directory.\n\
                      An unset model is picked up from weights/asr or horbm-poc/data/asr when that directory is complete.\n\
-                     GALION_EOT_SILENCE_MS is the sentence pause (default 640, clamped to 480-720).\n\
+                     GALION_EOT_SILENCE_MS is the finished-line pause (default 240, clamped to 160-720). Fillers stay at 640.\n\
                      GALION_PREFIX_INDEX is optional. Unset, a prefix.fst already on disk is loaded.\n\
                      GALION_CONVO_REPLIES is ignored. replies.fst and replies.pack are not loaded and are not spoken.\n\
                      A missing prefix file stays off. GET /health lists every optional part with on/off and why.\n\

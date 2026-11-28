@@ -720,6 +720,13 @@ async fn session(socket: WebSocket, app: AppState) {
     let _ = writer.await;
 }
 
+fn ms_log(ms: Option<u64>) -> String {
+    match ms {
+        Some(ms) => ms.to_string(),
+        None => "not measured".into(),
+    }
+}
+
 fn elapsed_ms(started: Wall) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
@@ -774,6 +781,23 @@ async fn handle_text(
         Ok(ClientControl::Ping) => send_line(tx, pong_json()).await,
         Ok(ClientControl::Unknown { .. }) => send_line(tx, error_json("unknown-type")).await,
         Ok(ClientControl::Consent { .. }) => true,
+        Ok(ClientControl::Heard {
+            heard_gap_ms,
+            heard_first_audio_ms,
+            heard_stop_ms,
+        }) => {
+            eprintln!(
+                "duplex heard heard_gap_ms={} heard_first_audio_ms={} heard_stop_ms={}",
+                ms_log(heard_gap_ms),
+                ms_log(heard_first_audio_ms),
+                ms_log(heard_stop_ms)
+            );
+            send_line(
+                tx,
+                protocol::heard_json(heard_gap_ms, heard_first_audio_ms, heard_stop_ms),
+            )
+            .await
+        }
         Ok(ClientControl::Stop) => stop_audio(pipe, tx, pace).await,
         Ok(ClientControl::Text { text }) => {
             let Some(product) = push_text_off_worker(pipe, text, elapsed_ms(started)).await else {
