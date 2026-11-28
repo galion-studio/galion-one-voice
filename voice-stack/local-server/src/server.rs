@@ -417,6 +417,7 @@ fn router(state: AppState, ui_dir: PathBuf) -> Router {
         .route(WS_PATH, get(stream))
         .route("/", get(one_page))
         .route("/duplex", get(duplex_page))
+        .route("/test", get(test_page))
         .route("/one", get(one_page))
         .route("/one/", get(one_page))
         .route("/dot", get(dot_redirect))
@@ -436,6 +437,10 @@ async fn one_page(State(app): State<AppState>) -> Response {
 
 async fn duplex_page(State(app): State<AppState>) -> Response {
     crate::voice_http::html_file(&app.ui.join("duplex.html"))
+}
+
+async fn test_page(State(app): State<AppState>) -> Response {
+    crate::voice_http::html_file(&app.ui.join("test.html"))
 }
 
 async fn dot_page(State(app): State<AppState>) -> Response {
