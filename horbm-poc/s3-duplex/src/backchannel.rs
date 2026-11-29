@@ -13,6 +13,20 @@ pub const BACKCHANNEL_GAP_MS: u32 = 4_800;
 /// Highest sample a generated nod may use. Under ordinary stub speech.
 pub const BACKCHANNEL_PEAK_MAX: i16 = 110;
 
+/// Live nods and the wait-hum. Unset is off. `1`, `true`, `on`, or `yes` turns them on.
+pub(crate) fn enabled() -> bool {
+    match std::env::var("GALION_BACKCHANNEL") {
+        Ok(raw) => {
+            let text = raw.trim();
+            text == "1"
+                || text.eq_ignore_ascii_case("true")
+                || text.eq_ignore_ascii_case("on")
+                || text.eq_ignore_ascii_case("yes")
+        }
+        Err(_) => false,
+    }
+}
+
 const PHRASES: &[&str] = &[
     "uh-huh", "uh huh", "mm", "mmm", "mm-hm", "mm hm", "mhm", "hm", "hmm", "yeah", "yea", "yep",
     "okay", "ok", "right", "da", "aha", "oh", "uh", "huh", "quite",

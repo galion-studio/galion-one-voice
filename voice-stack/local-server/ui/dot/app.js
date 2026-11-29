@@ -19,6 +19,10 @@ let mic = null;
 let playAt = 0;
 const playing = [];
 let pendingMic = new Int16Array(0);
+let lastSpeechAt = 0;
+let interruptAt = 0;
+let heardSent = false;
+let allowSpeech = false;
 
 function resize() {
   const dpr = window.devicePixelRatio || 1;
@@ -69,6 +73,19 @@ function onJson(text) {
   if (msg.type === "dot" && msg.state === "speaking") level = Math.max(level, 0.7);
   if (msg.type === "dot" && typeof msg.level === "number") level = Math.max(level * 0.5, msg.level);
   if (msg.type === "dot" && msg.state === "idle") stopPlayback();
+  if (msg.type === "duplex" && msg.event === "eot") {
+    heardSent = false;
+    allowSpeech = false;
+  }
+  if (msg.type === "duplex" && msg.event === "backchannel") allowSpeech = false;
+  if (msg.type === "duplex" && msg.event === "speak_start") allowSpeech = true;
+  if (msg.type === "duplex" && msg.event === "barge_in") {
+    const stop = interruptAt ? Math.round(performance.now() - interruptAt) : null;
+    stopPlayback();
+    interruptAt = 0;
+    allowSpeech = false;
+    if (stop != null) sendHeard({ heard_stop_ms: stop });
+  }
   if (msg.type === "mood" && msg.pad && typeof msg.pad.arousal === "number") {
     level = Math.max(level * 0.9, msg.pad.arousal * 0.15);
   }
@@ -134,11 +151,50 @@ function playPcm(pcm, rate) {
   if (playAt < now) playAt = now;
   src.start(playAt);
   playAt += buf.duration;
+  noteScheduled(pcm);
   playing.push(src);
   src.onended = () => {
     const i = playing.indexOf(src);
     if (i >= 0) playing.splice(i, 1);
   };
+}
+
+function pcmRms(pcm) {
+  let s = 0;
+  for (let i = 0; i < pcm.length; i++) {
+    const v = pcm[i];
+    s += v * v;
+  }
+  return Math.sqrt(s / pcm.length);
+}
+
+function sendHeard(fields) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  try {
+    ws.send(JSON.stringify(Object.assign({ schema: SCHEMA, type: "heard" }, fields)));
+  } catch (_) { /* socket closing */ }
+}
+
+function noteMic(samples) {
+  if (pcmRms(samples) < 200) return;
+  const now = performance.now();
+  if (playing.length) {
+    if (!interruptAt) interruptAt = now;
+  } else {
+    lastSpeechAt = now;
+  }
+}
+
+function noteScheduled(pcm) {
+  if (!allowSpeech || heardSent || !lastSpeechAt) return;
+  let speech = false;
+  for (let i = 0; i < pcm.length; i++) {
+    if (pcm[i] !== 0) { speech = true; break; }
+  }
+  if (!speech) return;
+  const gap = Math.round(performance.now() - lastSpeechAt);
+  heardSent = true;
+  sendHeard({ heard_gap_ms: gap, heard_first_audio_ms: gap });
 }
 
 function stopPlayback() {
@@ -182,7 +238,9 @@ function pushMic(i16) {
   merged.set(i16, pendingMic.length);
   let off = 0;
   while (merged.length - off >= MIC_FRAME) {
-    ws.send(encodeMic(merged.subarray(off, off + MIC_FRAME)));
+    const frame = merged.subarray(off, off + MIC_FRAME);
+    noteMic(frame);
+    ws.send(encodeMic(frame));
     off += MIC_FRAME;
   }
   pendingMic = merged.slice(off);
@@ -201,7 +259,12 @@ async function toggleMic() {
     return;
   }
   const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+    audio: {
+      channelCount: 1,
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+    },
   });
   const ctx = ensureAudio();
   const source = ctx.createMediaStreamSource(stream);

@@ -88,10 +88,16 @@ impl Mouth for LiveMouth<NeuralMouth> {
     fn speak_chunk(&mut self, chunk: SpeakChunk<'_>) -> MouthChunk {
         self.renders = self.renders.saturating_add(1);
         if chunk.kind == ChunkKind::Backchannel {
+            if !crate::backchannel::enabled() {
+                return MouthChunk::silence();
+            }
             return self.start_nod(chunk.text);
         }
         self.nod = None;
         let frame = self.speech.speak(chunk);
+        if !crate::backchannel::enabled() {
+            return frame;
+        }
         let waiting = self.speech.speaking();
         self.hold_if_waiting(frame, waiting)
     }
@@ -121,6 +127,9 @@ impl Mouth for LiveMouth<NeuralMouth> {
     fn pull_open(&mut self) -> Option<MouthChunk> {
         self.renders = self.renders.saturating_add(1);
         let frame = self.speech.pull();
+        if !crate::backchannel::enabled() {
+            return Some(frame);
+        }
         let waiting = self.speech.speaking();
         Some(self.hold_if_waiting(frame, waiting))
     }
@@ -145,6 +154,9 @@ impl Mouth for LiveMouth<ChimeraSpeak> {
     fn speak_chunk(&mut self, chunk: SpeakChunk<'_>) -> MouthChunk {
         self.renders = self.renders.saturating_add(1);
         if chunk.kind == ChunkKind::Backchannel {
+            if !crate::backchannel::enabled() {
+                return MouthChunk::silence();
+            }
             return self.start_nod(chunk.text);
         }
         self.nod = None;

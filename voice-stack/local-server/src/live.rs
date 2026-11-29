@@ -550,6 +550,8 @@ impl LivePipeline {
                 rate: SPEAKER_RATE,
                 reply,
                 feed: None,
+                append: false,
+                cut: false,
             };
         };
         self.phase = "speaking";
@@ -563,6 +565,8 @@ impl LivePipeline {
             rate: SPEAKER_RATE,
             reply,
             feed: Some(feed),
+            append: false,
+            cut: false,
         }
     }
 
@@ -1469,6 +1473,8 @@ impl Pipeline for GatedPipeline {
             rate: SPEAKER_RATE,
             reply: self.reply.clone(),
             feed: Some(feed),
+            append: false,
+            cut: false,
         }
     }
 

@@ -108,6 +108,18 @@ pub struct AppState {
     pub ui: PathBuf,
     pub http_pipe: Arc<Mutex<Box<dyn crate::pipeline::Pipeline>>>,
     pub stage: crate::voice_http::SharedStage,
+    /// When set, the in-process mic loop is horbm-poc duplex.
+    /// `GET /` and `GET /one` stay the Galion One page.
+    /// `GET /duplex` serves `duplex.html`. `GET /health` reports `"duplex": true`.
+    pub duplex_home: bool,
+    /// `on` when the prefix index loaded, otherwise `off`.
+    pub prefix_index: &'static str,
+    /// `on` when the conversational reply table loaded, otherwise `off`.
+    pub convo_replies: &'static str,
+    /// Every optional part: name, `on` or `off`, and why.
+    pub optional: Vec<crate::optional::Part>,
+    /// Utterances in that reply table. Zero when it is off.
+    pub convo_replies_count: u64,
 }
 
 #[derive(Clone)]
@@ -237,6 +249,9 @@ pub async fn start(
         require_session,
         ttl,
         None,
+        false,
+        crate::optional::library_report(false, require_session, voice_ref.as_str()),
+        0,
     )
     .await
 }
@@ -249,6 +264,9 @@ pub(crate) async fn start_bound(
     require_session: bool,
     ttl: Duration,
     host: Option<Arc<crate::host::HostSession>>,
+    duplex_home: bool,
+    optional: Vec<crate::optional::Part>,
+    convo_replies_count: u64,
 ) -> Result<Running, ServeError> {
     let (listener, bound) = bind_listener(addr).await?;
     let state = app_state(
@@ -258,6 +276,9 @@ pub(crate) async fn start_bound(
         require_session,
         ttl,
         ui_dir.clone(),
+        duplex_home,
+        optional,
+        convo_replies_count,
     );
     let app = router(state, ui_dir);
     let stop = Arc::new(Notify::new());
@@ -286,6 +307,9 @@ pub async fn serve_until_ctrl_c(
     require_session: bool,
     ttl: Duration,
     host: Arc<crate::host::HostSession>,
+    duplex_home: bool,
+    optional: Vec<crate::optional::Part>,
+    convo_replies_count: u64,
 ) -> Result<(), ServeError> {
     let running = start_bound(
         addr,
@@ -295,6 +319,9 @@ pub async fn serve_until_ctrl_c(
         require_session,
         ttl,
         Some(Arc::clone(&host)),
+        duplex_home,
+        optional,
+        convo_replies_count,
     )
     .await?;
     eprintln!(
@@ -359,8 +386,13 @@ fn app_state(
     require_session: bool,
     ttl: Duration,
     ui: PathBuf,
+    duplex_home: bool,
+    optional: Vec<crate::optional::Part>,
+    convo_replies_count: u64,
 ) -> AppState {
     let http_pipe = Arc::new(Mutex::new((factory)()));
+    let prefix_index = part_state(&optional, "prefix_index");
+    let convo_replies = part_state(&optional, "convo_replies");
     AppState {
         bound,
         factory,
@@ -371,7 +403,20 @@ fn app_state(
         ui,
         http_pipe,
         stage: crate::voice_http::new_stage(),
+        duplex_home,
+        prefix_index,
+        convo_replies,
+        optional,
+        convo_replies_count,
     }
+}
+
+fn part_state(parts: &[crate::optional::Part], name: &str) -> &'static str {
+    parts
+        .iter()
+        .find(|part| part.name == name)
+        .map(|part| part.state)
+        .unwrap_or("off")
 }
 
 fn router(state: AppState, ui_dir: PathBuf) -> Router {
@@ -381,6 +426,7 @@ fn router(state: AppState, ui_dir: PathBuf) -> Router {
         .route("/session", post(open_session))
         .route(WS_PATH, get(stream))
         .route("/", get(one_page))
+        .route("/duplex", get(duplex_page))
         .route("/one", get(one_page))
         .route("/one/", get(one_page))
         .route("/dot", get(dot_redirect))
@@ -396,6 +442,10 @@ fn router(state: AppState, ui_dir: PathBuf) -> Router {
 
 async fn one_page(State(app): State<AppState>) -> Response {
     crate::voice_http::html_file(&app.ui.join("index.html"))
+}
+
+async fn duplex_page(State(app): State<AppState>) -> Response {
+    crate::voice_http::html_file(&app.ui.join("duplex.html"))
 }
 
 async fn dot_page(State(app): State<AppState>) -> Response {
@@ -417,12 +467,38 @@ async fn favicon() -> impl IntoResponse {
     )
 }
 
-fn health_json(bound: &str, voice_ref: &str, info: &crate::pipeline::PipeInfo) -> String {
+fn health_json(
+    bound: &str,
+    voice_ref: &str,
+    info: &crate::pipeline::PipeInfo,
+    duplex: bool,
+    prefix_index: &str,
+    convo_replies: &str,
+    convo_replies_count: u64,
+    optional: &[crate::optional::Part],
+) -> String {
+    let prefix_index = if prefix_index == "on" { "on" } else { "off" };
+    let convo_replies = if convo_replies == "on" { "on" } else { "off" };
+    let optional: Vec<_> = optional
+        .iter()
+        .map(|part| {
+            serde_json::json!({
+                "part": part.name,
+                "state": part.state,
+                "reason": part.reason,
+            })
+        })
+        .collect();
     serde_json::json!({
         "ok": true,
         "schema": SCHEMA,
         "bind": bound,
         "loopback": true,
+        "duplex": duplex,
+        "prefix_index": prefix_index,
+        "convo_replies": convo_replies,
+        "convo_replies_count": convo_replies_count,
+        "optional": optional,
         "voice_ref": voice_ref,
         "samantha_ref": voice_ref,
         "vad": info.vad_backend,
@@ -445,7 +521,16 @@ async fn health(State(app): State<AppState>) -> impl IntoResponse {
         .lock()
         .map(|pipe| pipe.info())
         .unwrap_or_else(|err| err.into_inner().info());
-    let body = health_json(&app.bound.to_string(), app.voice_ref.as_str(), &info);
+    let body = health_json(
+        &app.bound.to_string(),
+        app.voice_ref.as_str(),
+        &info,
+        app.duplex_home,
+        app.prefix_index,
+        app.convo_replies,
+        app.convo_replies_count,
+        &app.optional,
+    );
     (
         StatusCode::OK,
         [
@@ -645,6 +730,13 @@ async fn session(socket: WebSocket, app: AppState) {
     let _ = writer.await;
 }
 
+fn ms_log(ms: Option<u64>) -> String {
+    match ms {
+        Some(ms) => ms.to_string(),
+        None => "not measured".into(),
+    }
+}
+
 fn elapsed_ms(started: Wall) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
@@ -699,6 +791,23 @@ async fn handle_text(
         Ok(ClientControl::Ping) => send_line(tx, pong_json()).await,
         Ok(ClientControl::Unknown { .. }) => send_line(tx, error_json("unknown-type")).await,
         Ok(ClientControl::Consent { .. }) => true,
+        Ok(ClientControl::Heard {
+            heard_gap_ms,
+            heard_first_audio_ms,
+            heard_stop_ms,
+        }) => {
+            eprintln!(
+                "duplex heard heard_gap_ms={} heard_first_audio_ms={} heard_stop_ms={}",
+                ms_log(heard_gap_ms),
+                ms_log(heard_first_audio_ms),
+                ms_log(heard_stop_ms)
+            );
+            send_line(
+                tx,
+                protocol::heard_json(heard_gap_ms, heard_first_audio_ms, heard_stop_ms),
+            )
+            .await
+        }
         Ok(ClientControl::Stop) => stop_audio(pipe, tx, pace).await,
         Ok(ClientControl::Text { text }) => {
             let Some(product) = push_text_off_worker(pipe, text, elapsed_ms(started)).await else {
@@ -812,15 +921,25 @@ async fn emit_turn(
     tx: &mpsc::Sender<Down>,
     pace: &mut Pace,
 ) -> bool {
-    let streamed = product.feed.is_some();
-    let buffered = !product.pcm.is_empty();
-    if streamed || buffered {
+    if product.cut {
         pace.pending.clear();
         pace.deadline = None;
         pace.speaking = false;
         pace.captioned = false;
         pace.last_sent = None;
         pace.feed = None;
+    }
+    let streamed = product.feed.is_some();
+    let buffered = !product.pcm.is_empty();
+    if (streamed || buffered) && !product.append {
+        pace.pending.clear();
+        pace.deadline = None;
+        pace.speaking = false;
+        pace.captioned = false;
+        pace.last_sent = None;
+        pace.feed = None;
+        pace.rate = product.rate;
+    } else if buffered {
         pace.rate = product.rate;
     }
     for event in product.events.drain(..) {
@@ -839,6 +958,9 @@ async fn emit_turn(
         if !accept_slice(tx, pace, &slice).await {
             return false;
         }
+    }
+    if product.append {
+        return true;
     }
     if pace.pending.is_empty() && pace.feed.is_none() {
         pace.speaking = false;
@@ -1022,13 +1144,29 @@ mod tests {
                 knowledge_cards: 1506,
                 knowledge_dir: "knowledge".into(),
             },
+            false,
+            "off",
+            "off",
+            0,
+            &[crate::optional::Part {
+                name: "prefix_index",
+                state: "off",
+                reason: "not loaded".into(),
+            }],
         );
         assert!(piper.contains("\"mouth\":\"piper\""));
+        assert!(piper.contains("\"duplex\":false"));
+        assert!(piper.contains("\"prefix_index\":\"off\""));
         assert!(piper.contains("\"mind\":\"horbm\""));
         assert!(piper.contains("\"knowledge_cards\":1506"));
         assert!(piper.contains("\"voice\":\"ljspeech\""));
         assert!(piper.contains("\"clone\":\"cpu-not-realtime\""));
         assert!(piper.contains("\"ok\":true"));
+        assert!(piper.contains("\"convo_replies\":\"off\""));
+        assert!(piper.contains("\"convo_replies_count\":0"));
+        assert!(piper.contains("\"part\":\"prefix_index\""));
+        assert!(piper.contains("\"state\":\"off\""));
+        assert!(piper.contains("\"reason\":\"not loaded\""));
         let s711 = health_json(
             "127.0.0.1:7881",
             "set",
@@ -1044,7 +1182,14 @@ mod tests {
                 knowledge_cards: 1,
                 knowledge_dir: "knowledge".into(),
             },
+            true,
+            "on",
+            "off",
+            0,
+            &[],
         );
+        assert!(s711.contains("\"duplex\":true"));
+        assert!(s711.contains("\"prefix_index\":\"on\""));
         assert!(s711.contains("\"mouth\":\"s711\""));
         assert!(s711.contains("\"voice\":\"s711\""));
         assert!(s711.contains("\"clone\":\"selected\""));

@@ -10,7 +10,10 @@ use crate::{FRAME_MS, FRAME_SAMPLES, SAMPLE_RATE};
 
 /// Loud enough to be a vowel, quiet enough to ignore a nod played back
 /// into a test. A full-scale sine of amplitude 400 has RMS ~283.
-const VOICE_RMS: f32 = 200.0;
+/// About 0.006 of full scale. The duplex barge no longer uses this cut.
+/// `BargeEar` decides, after echo cancellation. This gate still marks a
+/// frame for the contour.
+pub(crate) const VOICE_RMS: f32 = 200.0;
 /// While voiced. Above `eot.toml` `pace_min_hz` (1.5) and steady, so a
 /// pace drop is not invented from the tone's zero crossings.
 const SPEAKING_RATE_HZ: f32 = 3.0;
@@ -39,6 +42,10 @@ impl Default for Ear {
 impl Ear {
     pub fn new() -> Self {
         Self { silent_frames: 0 }
+    }
+
+    pub fn reset(&mut self) {
+        self.silent_frames = 0;
     }
 
     pub fn hear(&mut self, pcm: &[i16]) -> Cue {

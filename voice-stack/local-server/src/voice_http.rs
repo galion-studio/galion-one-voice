@@ -167,6 +167,7 @@ pub async fn dot_state(State(app): State<AppState>) -> Response {
     json_response(StatusCode::OK, body)
 }
 
+/// Level only. This route does not touch the recognizer.
 pub async fn mic_level(State(app): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     if !origin_ok(&headers, &app) {
         return StatusCode::FORBIDDEN.into_response();
@@ -226,11 +227,36 @@ pub async fn say_text(State(app): State<AppState>, headers: HeaderMap, body: Byt
         StatusCode::OK,
         json!({
             "reply": product.reply,
+            "source": product_source(&product),
             "persona": persona,
             "mood": "calm",
             "silence": silence,
         }),
     )
+}
+
+fn product_source(product: &TurnProduct) -> &'static str {
+    for event in &product.events {
+        let Ok(value) = serde_json::from_str::<Value>(event) else {
+            continue;
+        };
+        if value.get("type").and_then(|kind| kind.as_str()) != Some("turn") {
+            continue;
+        }
+        if let Some(source) = value.get("source").and_then(|item| item.as_str()) {
+            return match source {
+                "phrase" => "phrase",
+                "pack" => "pack",
+                "miss" => "miss",
+                _ => "card",
+            };
+        }
+    }
+    if product.reply.trim().is_empty() || product.reply.trim() == "I don't know." {
+        "miss"
+    } else {
+        "card"
+    }
 }
 
 pub async fn voice_turn(State(app): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {

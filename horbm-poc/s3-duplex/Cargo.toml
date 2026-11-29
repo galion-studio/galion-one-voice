@@ -15,3 +15,4 @@ s1-chimera = { path = "../s1-chimera" }
 s2-speak = { path = "../s2-speak" }
 m1-mouth = { path = "../m1-mouth" }
 m2-expressive = { path = "../m2-expressive" }
+sherpa-onnx = { version = "=2.0.3", default-features = false, features = ["shared"] }
