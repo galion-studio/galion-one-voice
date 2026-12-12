@@ -1,0 +1,50 @@
+/* SPDX-License-Identifier: MIT
+   Copyright (c) 2026 Galion Labs
+   Right-hand log on Galion One. Collapsed until opened. */
+
+#desk{
+  position:fixed;top:0;right:0;bottom:0;z-index:7;
+  display:flex;flex-direction:row;align-items:stretch;
+  pointer-events:none;
+  color:#E6EDF3;
+  font:14px/1.45 "IBM Plex Sans",system-ui,sans-serif;
+}
+#desk>*{pointer-events:auto}
+#desk-tab{
+  appearance:none;margin:0;padding:12px 0;width:36px;flex:none;
+  border:0;border-left:1px solid #24303C;background:#131A22;color:#A7B6C4;
+  cursor:pointer;writing-mode:vertical-rl;letter-spacing:.16em;text-transform:uppercase;
+  font:600 12px/1 "IBM Plex Sans",system-ui,sans-serif;
+}
+#desk-tab:hover{color:#E6EDF3}
+#desk-body{
+  display:none;box-sizing:border-box;width:min(22rem,calc(100vw - 36px));
+  overflow:auto;padding:16px 16px calc(104px + env(safe-area-inset-bottom));
+  background:#0B0F14;border-left:1px solid #24303C;
+}
+#desk[data-open="1"] #desk-body{display:block}
+#desk h2{
+  margin:0 0 8px;color:#A7B6C4;
+  font:600 12px/1 "IBM Plex Sans",system-ui,sans-serif;
+  letter-spacing:.16em;text-transform:uppercase;
+}
+#desk section{padding:14px 0;border-top:1px solid #24303C}
+#desk section:first-child{border-top:0;padding-top:0}
+#desk p{margin:0;color:#E6EDF3}
+#desk #turn-log{
+  max-height:none;padding:0;background:transparent;border:0;border-radius:0;
+}
+#desk #log{max-height:28vh}
+#desk #desk-turns{
+  margin:8px 0 0;padding:0;list-style:none;max-height:22vh;overflow:auto;
+  font:12px/1.45 ui-monospace,monospace;
+}
+#desk #desk-turns:empty{display:none}
+#desk #desk-turns li{padding:6px 0;border-top:1px solid #24303C;white-space:pre-wrap;word-break:break-word}
+#desk details{margin-top:8px}
+#desk summary{cursor:pointer;color:#A7B6C4;font-size:13px}
+#desk pre{
+  margin:8px 0 0;white-space:pre-wrap;word-break:break-word;
+  font:12px/1.45 ui-monospace,monospace;color:#A7B6C4;
+}
+#desk button:focus-visible,#desk summary:focus-visible{outline:2px solid #58C4FF;outline-offset:2px}

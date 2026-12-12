@@ -26,10 +26,14 @@
                     (hub_texture:true = the Jarvis hub bed is mixed into that WAV; body[data-hub-texture]),
                     the AudioContext unlocked by the tap. User speech during playback = barge-in:
                     playback stops at once and the new utterance is captured.
-     Talk is a real button (Talk / Listening / Thinking / Speaking). It toggles
-     the mic. Space does the same when the user is not typing in a field.
-     The log lists each turn: heard, source (pack, card, or miss), card id,
-     reply, ttfa, and gap. A missing time is "not measured".
+     Hands-free: the mic opens when the page opens. Talk shows
+     Talk / Listening / Thinking / Speaking and pauses the mic. Space does
+     the same when the user is not typing in a field. A tap on the mark does
+     not stop the mic.
+     The right-hand Log panel lists each turn: heard, source (pack, card, or
+     miss), card id, reply, and the clocks. A missing time is "not measured".
+     It also reads /health, /v1/dot, the in-page VAD, and /turns.jsonl
+     (the file ui/turns.jsonl). Show more holds the raw JSON.
      The page does not use the browser speech engine. PREVIEW_ONLY is the default:
      a tap on the mark plays /preview/voice-preview from start to end. Live voice,
      getUserMedia, VAD, and barge-in stay off until that flag is flipped.
@@ -49,6 +53,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="format-detection" content="telephone=no">
 <title>Galion One</title>
+<link rel="stylesheet" href="/desk.css">
 <style>
 html,body{margin:0;width:100%;height:100%;height:100dvh;background:#0B0F14;color-scheme:dark;overflow:hidden;
   touch-action:manipulation;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;
@@ -171,7 +176,7 @@ window.drawNebula = drawNebula;
     <p class="lede">Galion One is the assistant you talk to. Speak, or type. The mark in the middle is the voice. Galion Research is the research engine for the deeper questions.</p>
     <p class="artifact">An alpha test build for Windows, macOS and Linux. Open source under the MIT License. Developed by Galion Labs, built in Rust.</p>
   </section>
-  <p class="sr" id="mark-help">The circle in the middle is Galion. The Talk button starts and stops the microphone. Space does the same. The field below is for typing.</p>
+  <p class="sr" id="mark-help">The circle in the middle is Galion. The microphone is already listening. Talk pauses it. Space does the same. The field below is for typing.</p>
   <form id="ask" class="prompt" action="#ask" method="post" aria-describedby="mark-help">
     <label class="plus">
       <input id="files" type="file" multiple aria-label="Add files">
@@ -185,15 +190,49 @@ window.drawNebula = drawNebula;
   <ul id="picked" class="chips" aria-label="Attached files"></ul>
   <p id="files-note" class="note"></p>
   <p id="status" class="status" role="status" aria-live="polite"></p>
-  <section id="turn-log" aria-label="Turn log">
-    <h2>Log</h2>
-    <p id="vad" class="note"></p>
-    <ol id="log"></ol>
-  </section>
   <footer><p>Developed by Galion Labs, <a href="https://github.com/galion-studio/obsidian-open-mind/blob/main/LICENSE">MIT License</a>.</p></footer>
 </div>
 <!-- /one-shell -->
 <button id="talk" type="button" data-state="idle" aria-pressed="false" aria-keyshortcuts="Space" aria-label="Talk">Talk</button>
+<aside id="desk" data-open="0">
+  <button id="desk-tab" type="button" aria-expanded="false" aria-controls="desk-body">Log</button>
+  <div id="desk-body">
+    <section id="turn-log" aria-label="Turn log">
+      <h2>Log</h2>
+      <p id="vad" class="note"></p>
+      <ol id="log"></ol>
+    </section>
+    <section aria-label="Health">
+      <h2>Health</h2>
+      <p id="desk-health">not measured</p>
+      <details>
+        <summary>Show more</summary>
+        <pre id="desk-health-raw"></pre>
+      </details>
+    </section>
+    <section aria-label="Dot">
+      <h2>Dot</h2>
+      <p id="desk-dot">not measured</p>
+      <details>
+        <summary>Show more</summary>
+        <pre id="desk-dot-raw"></pre>
+      </details>
+    </section>
+    <section aria-label="Page VAD">
+      <h2>Page VAD</h2>
+      <p id="desk-vad">not measured</p>
+    </section>
+    <section aria-label="turns.jsonl">
+      <h2>turns.jsonl</h2>
+      <p id="desk-turns-note">not measured</p>
+      <ol id="desk-turns"></ol>
+      <details>
+        <summary>Show more</summary>
+        <pre id="desk-turns-raw"></pre>
+      </details>
+    </section>
+  </div>
+</aside>
 <script>
 "use strict";
 const TOK={dot:"#F5F5F7",base:"#0B0F14",from:"#F5A524",to:"#7C3AED"};
@@ -222,6 +261,7 @@ let latest=null, lastOk=0, lastT=-1, inflight=0, everOk=false;
 let shown="idle", cand="idle", candSince=0;          // displayed mode + hysteresis
 let lastFrame=performance.now();
 let micState="off"; // off | pending | on | denied
+let handsFree=true;
 let micStream=null, micCtx=null, micAnalyser=null, micData=null, micRms=0, micFloor=0.004, micPosting=false;
 // Capture / VAD / playback state (see voice pipeline section below).
 const CAP_SR=16000, VAD_FRAME=320;                     // 20 ms frames at 16 kHz
@@ -653,6 +693,18 @@ function paintVad(){
     else if(micState==="on") label+=" · quiet";
   }
   if(el.textContent!==label) el.textContent=label;
+  const desk=window.GALION_DESK||(window.GALION_DESK={});
+  desk.dot=latest;
+  desk.vad={
+    mic:micState,
+    speech:!!vadOn,
+    floor:+vadFloor.toFixed(4),
+    rms:+micRms.toFixed(4),
+    speechMs:Math.round(vadSpeechMs),
+    quietMs:Math.round(vadQuiet),
+    backend:cv.dataset.vad||"",
+    ready:cv.dataset.vadReady==="1"
+  };
 }
 
 // Pipelined polling: a new request every 80 ms, ≤3 in flight, each with a timeout;
@@ -748,9 +800,10 @@ function stopMic(){
 function onVoice(e){
   if(e){ e.preventDefault(); e.stopPropagation(); }
   if(PREVIEW_ONLY){ onOrbGesture(e); return; }
-  if(micState==="pending"){ voiceGen++; stopMic(); return; }
-  if(micState==="on") stopMic();
-  else enableMic();
+  if(micState==="pending"){ handsFree=false; voiceGen++; stopMic(); return; }
+  if(micState==="on"){ handsFree=false; stopMic(); return; }
+  handsFree=true;
+  enableMic();
 }
 function mountPrompt(){
   const form=document.getElementById("ask");
@@ -809,7 +862,7 @@ async function enableMic(opts){
   // Unlock happened on the tap, before any await. This call resumes a context
   // the gesture already created so iOS Safari, Android Chrome, and desktop can play later.
   ensureAudio();
-  if(productIsOne()) playSound("wake");
+  if(productIsOne()&&!opts.quiet) playSound("wake");
   const duplexProbe=probeDuplex();
   // Echo cancellation and noise suppression duck the mic while the reply
   // plays, so the server never sees energy and barge-in does not fire.
@@ -832,6 +885,7 @@ async function enableMic(opts){
     syncVoice();
     hideHint();
     showErr("");
+    if(productIsOne()&&opts.quiet) playSound("wake");
     tickMic();
     const useDuplex=await duplexProbe;
     if(gen!==voiceGen||micState!=="on"){
@@ -842,11 +896,11 @@ async function enableMic(opts){
     else startCapture(src).catch(()=>showErr("Speech capture unavailable — level only."));
   }catch(e){
     gum.then(s=>dropStream(s)).catch(()=>{});
-    if(opts.fallbackPreview){
+    if(opts.fallbackPreview||opts.quiet){
       micState="off";
       syncVoice();
       showErr("");
-      if(productIsOne()) playSound("error");
+      if(productIsOne()&&!opts.quiet) playSound("error");
       return;
     }
     micState="denied";
@@ -864,10 +918,7 @@ async function enableMic(opts){
 function chromeEvent(e){
   const t=e.target;
   if(!t||!t.closest) return false;
-  return !!(t.closest("#one")||t.closest("#talk"));
-}
-function previewRequested(){
-  try{ return new URLSearchParams(location.search).get("preview")==="1"; }catch(e){ return false; }
+  return !!(t.closest("#one")||t.closest("#talk")||t.closest("#desk"));
 }
 function previewEl(){ return document.getElementById("voice-preview"); }
 function parsePreviewScript(j){
@@ -917,12 +968,6 @@ function playPreviewNow(){
   tickPreviewCaption();
   return started;
 }
-function startPreview(gen){
-  if(gen!==voiceGen) return;
-  if(micState==="on"){ arming=false; return; }
-  playPreviewNow();
-  loadPreviewScript();
-}
 function stopPreview(){
   if(PREVIEW_ONLY) return;
   previewOn=false;
@@ -970,27 +1015,12 @@ function onOrbGesture(e){
     loadPreviewScript();
     return;
   }
-  // Unlock and play inside the user gesture, before any await.
+  // Hands-free: a tap resumes audio. It does not stop a live mic.
   ensureAudio();
-  if(previewOn||arming){
-    voiceGen++;
-    arming=false;
-    stopPreview();
-    return;
-  }
-  if(micState==="on"){ stopMic(); return; }
-  if(micState==="pending") return;
-  const gen=++voiceGen;
-  playPreviewNow();
-  loadPreviewScript();
-  if(previewRequested()) return;
-  arming=true;
-  openLiveSession().then(live=>{
-    if(gen!==voiceGen){ arming=false; return; }
-    arming=false;
-    if(!live) return;
-    enableMic({fallbackPreview:true,gen:gen});
-  });
+  if(micCtx&&micCtx.state==="suspended") micCtx.resume().catch(()=>{});
+  if(!handsFree) return;
+  if(micState==="on"||micState==="pending") return;
+  enableMic();
 }
 let lastOrbTouch=0;
 function onActivate(e){
@@ -1533,4 +1563,18 @@ addEventListener("pagehide",()=>{ if(productIsOne()) playSound("shutdown"); });
 })();
 loadPreviewScript();
 pollOnce(); requestAnimationFrame(draw);
-</script></body></html>
+function armHandsFree(){
+  if(PREVIEW_ONLY||!handsFree) return;
+  if(micState==="on"||micState==="pending") return;
+  enableMic({quiet:true});
+}
+armHandsFree();
+addEventListener("pointerdown",function(e){
+  if(micCtx&&micCtx.state==="suspended") micCtx.resume().catch(function(){});
+  const t=e.target;
+  if(t&&t.closest&&t.closest("a,button,input,textarea,select,#desk")) return;
+  if(handsFree&&(micState==="off"||micState==="denied")) enableMic();
+},true);
+</script>
+<script src="/desk.js"></script>
+</body></html>
