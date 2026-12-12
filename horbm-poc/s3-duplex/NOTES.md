@@ -10,8 +10,10 @@ No GPU, no socket, no paid API, no GitHub Actions. R3 was not timed on the
 cloud VM. The laptop commands are the gate.
 
 This file is the research, the plan, what was built, and how to measure it.
-The numbers at the bottom were measured on the agent VM. They are hints.
-The gate that counts is the laptop command below.
+The table under "VM hint" was measured on the agent VM against the old
+80 / 160 / 720 pause. It is not the current rule, and it is not the laptop
+gate. A finished line now yields at 240 ms. A filler holds at 640 ms.
+Those two have not been measured in this file.
 
 ## 1. Research
 
@@ -24,7 +26,7 @@ not as a crate dependency (this folder is its own workspace):
 | Duck | `DUCK_MS` | 80 ms, output halved |
 | Barge stop | `horbm-duplex` `report.rs` `barge_ms` | 160 ms |
 | Barge lock | `BARGE_IN_MAX_MS` / `PAUSE_MS` | 200 ms |
-| End of turn | `crates/horbm-ear/eot.toml` | yield 80, mild 160, hold 720 |
+| End of turn | `s3-duplex` `eot.rs` | finished line 240 ms; filler or unfinished word 640 ms; `GALION_EOT_SILENCE_MS` moves only the finished pause, snapped to 80 ms, clamped 160–720 |
 | Nod | `horbm-voice` `backchannel.rs` | mm-hm / yeah / right / breath-laugh, gap 4800 ms |
 | Listed nod does not cancel | `galion-conductor` `lexicon.rs` | yeah, mm-hm, right, … |
 | Card confirm | `horbm` `cards.rs` + `rank.rs` | cover every content token, `RANK_MARGIN` 2 |
@@ -83,10 +85,16 @@ One 80 ms tick does both bands:
    first clause (comma or phrase boundary, about 3 to 5 words) on the
    sherpa worker and store whatever frame is already ready. It is not
    played yet.
-5. End of turn uses the `eot.toml` branches. Strong fall or a rise yields
-   at 80 ms of pause. A mild fall yields at 160 ms and the 80 ms frame is
-   the nod (`mm-hm` at rest). An unfinished word or a filler holds until
-   720 ms. A flat contour holds until 720 ms.
+5. End of turn. A finished line yields after 240 ms of quiet (three 80 ms
+   frames). Finished means a strong fall, a mild fall, a question rise, a
+   flat contour, or too few pitch frames. A filler (`um`, `uh`, `hmm`) or
+   an unfinished word (`and`, `the`) holds until 640 ms. `you` at the end
+   of a longer line (`how are you`) is finished. A lone `you` still holds.
+   `GALION_EOT_SILENCE_MS` moves only the finished pause: round to the 80 ms
+   frame, then clamp to 160–720. The filler hold does not move. The nod
+   slot is a mild fall on the first quiet frame, and the live tick does not
+   play it unless `GALION_BACKCHANNEL` is `1`, `true`, `on`, or `yes`.
+   Unset is off.
 6. On yield, confirm with the covering lookup. If the stored guess is that
    card, play the stored chunk. If not, cancel and render the confirmed
    line, or `I don't know.` The gap is the pause the ear had to hear:
@@ -124,7 +132,7 @@ horbm-poc/s3-duplex/
   src/live.rs           speech mouth plus the m2 nod
   src/select.rs         --mouth matcha|piper|chimera|stub
   src/prosody.rs        energy, pitch
-  src/eot.rs            eot.toml branches
+  src/eot.rs            finished 240 ms, filler 640 ms
   src/backchannel.rs    nods and the lexicon
   src/prefix.rs         English trie + covering confirm
   src/partials.rs       scripted partials
@@ -152,26 +160,36 @@ Synthetic tones, generated in the test, not a file. The transcript is the
 script, revealed a word at a time, so the guess happens while the tone is
 still going. Pitch and energy are estimated from those samples.
 
-Ten finished turns (strong fall, mild fall, question rise):
+Ten finished turns (strong fall, mild fall, question rise, and a flat line):
 
 - Response gap is speech-end to `speak_start` (the answer's first chunk).
-  Nearest rank. Strong and rise are 80 ms. Mild is 160 ms, because the
-  first quiet frame is the nod and the yield waits for `mild_pause_ms`.
-- First mouth audio on a mild turn is that nod, so the first-audio gap is
-  80 ms. Reported separately.
-- A flat contour is not in the percentile. It yields at `hold_pause_ms`
-  (720). That number is the ear's hold, measured on this loop.
+  A finished line, including a flat contour, yields at 240 ms. That is
+  three quiet frames. `GALION_EOT_SILENCE_MS` can move it. Unset, this
+  gate expects 240 on every one of those turns.
+- A filler or an unfinished word holds until 640 ms. This scripted gate
+  does not time that hold. It is not measured here.
+- Wall-clock first audio is not what this loop decides. The script checks
+  that the first audible speech is not before the 240 ms pause. A live
+  first-audio time under 200 ms is the product bar, read on the laptop
+  page. It is not measured in this file.
 - Barge: `wait stop` over the kettle remainder. Stop at 160 ms, and that
   frame is silent. `yeah` during the same remainder does not stop it.
-- Nods land 80 ms after the last voiced frame, once per 4800 ms.
+- Nods stay off on the live tick unless `GALION_BACKCHANNEL` is on. The
+  measure asserts that no nod event was played.
 - Loop RTF is tick wall time divided by input audio duration. The tone
   generator is not included. The loop is one thread.
 
-PASS = loop RTF < 1, mouth-tick p95 < 80 ms, first mouth audio < 200 ms,
-response-gap p50 < 300 ms, every barge stop ≤ 160 ms. The 0.3 RTF figure
-is a target. The gate is RTF < 1.
+The scripted gate passes when loop RTF < 1, mouth-tick p95 < 80 ms, every
+content gap is 240 ms, the flat gap is 240 ms, and every barge stop is
+≤ 160 ms. Response-gap p50 on that set is 240, which is under 300. The
+0.3 RTF figure is a target. The gate is RTF < 1. Laptop wall-clock first
+audio is not measured here.
 
 ### VM hint (not the laptop gate)
+
+This table is the previous 80 / 160 / 720 schedule, one VM run, not the
+current 240 / 640 rule. Do not read it as the laptop result, and do not
+read the gaps as what `--measure` expects now.
 
 `cargo run --release -p horbm-duplex-poc -- --measure` on this VM, one run,
 CHIMERA mouth, no dictionary. Mouth-tick times are the ticks that called
@@ -200,16 +218,17 @@ CHIMERA mouth, no dictionary. Mouth-tick times are the ticks that called
 | flat hold | 720 ms |
 | verdict | PASS |
 
-The release integration test on the same VM printed tick wall 270.983 ms,
-RTF 0.0128, mouth p95 8.857 ms, mouth max 8.857 ms. Same gaps, same barge,
-same nods, `pass=true`. Do not treat either as the laptop result.
+The release integration test on the same VM, still the old pause, printed
+tick wall 270.983 ms, RTF 0.0128, mouth p95 8.857 ms, mouth max 8.857 ms.
+Same old gaps, same barge, same nods, `pass=true`. Do not treat either as
+the laptop result. The current 240 / 640 schedule is not measured here.
 
 One file run, not part of the gate. Input `/tmp/user-kettle.wav` (0.96 s,
 16 kHz, eight falling tones then silence) and scripted partials for
 `where is the kettle`. Output `/tmp/samantha.wav` (not committed): 43520
 samples, 2.72 s, 16 kHz mono, peak 14109, whole-file RMS 1940.3, first
 non-zero sample at 0.646 s, last at 2.506 s. The log said
-`speak_start` text `The kettle`, `gap_ms` 80. `--mouth piper --measure`
+`speak_start` text `The kettle`, `gap_ms` 80 on that old pause. `--mouth piper --measure`
 exited 1 because Piper was not linked yet. It is linked now.
 
 ## 5. Laptop commands
