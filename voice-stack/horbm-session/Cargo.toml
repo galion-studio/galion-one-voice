@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Galion Labs
+
+[package]
+name = "horbm-session"
+description = "Deterministic multi-turn session memory and intent routing for HORBM."
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+publish = false
+rust-version = "1.85"
+readme = "README.md"
+
+[dependencies]
+
+[lib]
+name = "horbm_session"
+path = "src/lib.rs"

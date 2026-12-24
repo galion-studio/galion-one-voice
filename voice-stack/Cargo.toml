@@ -18,6 +18,7 @@ members = [
     "eval-golden",
     "horbm-bridge",
     "horbm-prefix",
+    "horbm-session",
     "latency-harness",
     "linux-package",
     "local-server",
