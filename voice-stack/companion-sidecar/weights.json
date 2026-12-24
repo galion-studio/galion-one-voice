@@ -1,0 +1,11 @@
+{
+  "model": "Qwen3-0.6B",
+  "quant": "Q4_K_M",
+  "filename": "Qwen3-0.6B-Q4_K_M.gguf",
+  "url": "https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/1208e45d782fe18602c5eaf10e5758d5b0f24c03/Qwen3-0.6B-Q4_K_M.gguf",
+  "sha256": "b0638f08417a2d3c8652760462eb5407c6e30173cf9608ad0820757a281eea0e",
+  "bytes": 396704416,
+  "revision": "1208e45d782fe18602c5eaf10e5758d5b0f24c03",
+  "repo": "Qwen/Qwen3-0.6B-GGUF",
+  "license": "Apache-2.0"
+}
