@@ -1079,6 +1079,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "horbm-session"
+version = "0.0.1"
+
+[[package]]
 name = "horbm-voice"
 version = "0.0.1"
 dependencies = [
