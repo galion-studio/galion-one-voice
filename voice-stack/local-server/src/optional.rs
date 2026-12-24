@@ -292,6 +292,27 @@ pub fn find_replies() -> Gate {
     Gate::off("off (not spoken: other people's lines, NC data)")
 }
 
+/// Text-chat path only. Looks for local `replies.fst` and `replies.pack`.
+/// The 7881 duplex loop still uses [`find_replies`] and stays silent.
+pub fn find_replies_chat() -> Gate {
+    find_named(
+        "GALION_CONVO_REPLIES",
+        "replies.fst and replies.pack",
+        index_dirs(),
+        replies_ready,
+        |path| format!("found {}", reply_dir_of(path).display()),
+    )
+}
+
+fn reply_dir_of(path: &Path) -> PathBuf {
+    horbm_prefix::replies::reply_dir(path)
+}
+
+fn replies_ready(path: &Path) -> bool {
+    let dir = reply_dir_of(path);
+    dir.join("replies.fst").is_file() && dir.join("replies.pack").is_file()
+}
+
 pub fn find_vosk() -> Gate {
     if let Some(explicit) = nonempty_var("GALION_VOSK_MODEL") {
         let path = PathBuf::from(&explicit);

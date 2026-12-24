@@ -362,6 +362,121 @@ impl PrefixReplies {
         self.one_word_off(&norm)
     }
 
+    /// Chat lookup: exact key, then a stripped prefix, then token overlap.
+    /// Every stored partner line for the winning key is returned, most
+    /// frequent first, so a session can skip a reply it just used.
+    /// The scan is capped. This does not walk the whole map.
+    pub fn chat_candidates(&self, raw: &str) -> Vec<ReplyHit> {
+        let norm = normalize(raw);
+        if norm.is_empty() {
+            return Vec::new();
+        }
+        if let Some(id) = self.map.get(norm.as_bytes()) {
+            return self.hits_at(id, true);
+        }
+        let stripped = strip_chat_fillers(&norm);
+        if stripped != norm && !stripped.is_empty() {
+            if let Some(id) = self.map.get(stripped.as_bytes()) {
+                return self.hits_at(id, false);
+            }
+        }
+        if let Some(hit) = self.weak(raw) {
+            if let Some(id) = self.id_for_reply(&norm, &stripped) {
+                let mut rows = self.hits_at(id, hit.exact);
+                if rows.is_empty() {
+                    rows.push(hit);
+                }
+                return rows;
+            }
+            return vec![hit];
+        }
+        self.overlap_candidates(&norm)
+    }
+
+    fn id_for_reply(&self, norm: &str, stripped: &str) -> Option<u64> {
+        if let Some(id) = self.map.get(norm.as_bytes()) {
+            return Some(id);
+        }
+        if stripped != norm {
+            if let Some(id) = self.map.get(stripped.as_bytes()) {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    fn overlap_candidates(&self, norm: &str) -> Vec<ReplyHit> {
+        let query = words(norm);
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let mut prefixes = Vec::new();
+        prefixes.push(query[0].to_string());
+        if query.len() >= 2 {
+            prefixes.push(format!("{} {}", query[0], query[1]));
+        }
+        let mut best_id: Option<u64> = None;
+        let mut best_score = 0usize;
+        let mut seen = 0usize;
+        for prefix in prefixes {
+            for (key, id) in self.keys_with_prefix(&prefix, 64) {
+                seen += 1;
+                if seen > 96 {
+                    break;
+                }
+                let score = token_overlap(&query, &words(&key));
+                if score > best_score {
+                    best_score = score;
+                    best_id = Some(id);
+                }
+            }
+        }
+        let need = if query.len() <= 2 { 1 } else { 2 };
+        if best_score < need {
+            return Vec::new();
+        }
+        match best_id {
+            Some(id) => self.hits_at(id, false),
+            None => Vec::new(),
+        }
+    }
+
+    fn keys_with_prefix(&self, prefix: &str, cap: usize) -> Vec<(String, u64)> {
+        if prefix.is_empty() {
+            return Vec::new();
+        }
+        let start = prefix.as_bytes().to_vec();
+        let end = prefix_upper(&start);
+        let mut stream = self.map.range().ge(start).lt(end).into_stream();
+        let mut out = Vec::new();
+        while let Some((key, id)) = stream.next() {
+            if out.len() >= cap {
+                break;
+            }
+            let Ok(text) = std::str::from_utf8(key) else {
+                continue;
+            };
+            if text == prefix || text.starts_with(&format!("{prefix} ")) {
+                out.push((text.to_string(), id));
+            }
+        }
+        out
+    }
+
+    fn hits_at(&self, id: u64, exact: bool) -> Vec<ReplyHit> {
+        let Some(group) = self.groups.get(usize::try_from(id).unwrap_or(usize::MAX)) else {
+            return Vec::new();
+        };
+        group
+            .iter()
+            .map(|row| ReplyHit {
+                text: row.text.clone(),
+                count: row.count,
+                exact,
+            })
+            .collect()
+    }
+
     fn exact(&self, norm: &str) -> Option<ReplyHit> {
         let id = self.map.get(norm.as_bytes())?;
         self.hit_at(id, true)
@@ -474,6 +589,25 @@ fn word_count(norm: &str) -> usize {
     } else {
         words(norm).len()
     }
+}
+
+fn strip_chat_fillers(norm: &str) -> String {
+    let mut parts: Vec<&str> = words(norm);
+    const LEAD: &[&str] = &[
+        "please", "so", "well", "um", "uh", "ok", "okay", "hey", "hi", "just",
+    ];
+    const TAIL: &[&str] = &["please", "thanks"];
+    while parts.len() > 1 && LEAD.contains(&parts[0]) {
+        parts.remove(0);
+    }
+    while parts.len() > 1 && TAIL.contains(&parts[parts.len() - 1]) {
+        parts.pop();
+    }
+    parts.join(" ")
+}
+
+fn token_overlap(query: &[&str], key: &[&str]) -> usize {
+    query.iter().filter(|word| key.contains(word)).count()
 }
 
 fn prefix_upper(prefix: &[u8]) -> Vec<u8> {
@@ -665,6 +799,11 @@ mod tests {
         assert!(table.weak("look").is_none());
         assert!(table.weak("hi").is_none());
         assert!(table.weak("once").is_none());
+        let chat = table.chat_candidates("How are you?");
+        assert_eq!(chat[0].text, "I am fine, thanks.");
+        assert!(chat.len() >= 2, "{chat:?}");
+        let stripped = table.chat_candidates("please how are you");
+        assert_eq!(stripped[0].text, "I am fine, thanks.");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
