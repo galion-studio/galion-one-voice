@@ -191,6 +191,19 @@ impl HorbmMind {
         self.engine.knowledge_dir()
     }
 
+    /// Exact phrasebook line. Cards are not consulted. Used by text chat.
+    pub fn chat_phrase(&self, heard: &str) -> Option<(String, String)> {
+        self.phrases
+            .lookup(heard)
+            .map(|hit| (hit.key, hit.reply))
+    }
+
+    /// Confident knowledge-card line. The phrasebook is not consulted.
+    /// Used by text chat after small-talk has already been tried.
+    pub fn chat_card(&self, heard: &str) -> Option<(String, String)> {
+        self.engine.draft_line(heard)
+    }
+
     /// Id for an early guess. A phrasebook key, else a card id. Read only:
     /// no turn, no mood, no diary, no log. The id is non-empty. The reply
     /// still comes from [`Self::turn_heard`].

@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>G.A.L.I.O.N.</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0A0A0C;
+      --fg: #F5F5F7;
+      --muted: #8E8E93;
+      --line: #2C2C2E;
+      --you: #1C1C1E;
+      --me: #141416;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--fg);
+      font: 16px/1.45 "Segoe UI", system-ui, sans-serif;
+    }
+    body {
+      display: flex;
+      flex-direction: column;
+      min-height: 100%;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--line);
+    }
+    header h1 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+    }
+    header button, #details summary {
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font: inherit;
+      cursor: pointer;
+    }
+    #stream {
+      flex: 1;
+      overflow: auto;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .msg {
+      max-width: 42rem;
+      padding: 10px 12px;
+      border-radius: 10px;
+      white-space: pre-wrap;
+    }
+    .you { align-self: flex-end; background: var(--you); }
+    .me { align-self: flex-start; background: var(--me); border: 1px solid var(--line); }
+    .meta {
+      display: none;
+      margin-top: 6px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    body.show-details .meta { display: block; }
+    form {
+      display: flex;
+      gap: 8px;
+      padding: 12px 18px 16px;
+      border-top: 1px solid var(--line);
+    }
+    input[type="text"] {
+      flex: 1;
+      background: #111113;
+      color: var(--fg);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 12px 14px;
+      font: inherit;
+    }
+    form button[type="submit"] {
+      background: var(--fg);
+      color: var(--bg);
+      border: 0;
+      border-radius: 8px;
+      padding: 0 16px;
+      font: inherit;
+      cursor: pointer;
+    }
+    #details {
+      padding: 0 18px 12px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>G.A.L.I.O.N.</h1>
+    <button type="button" id="reset">New chat</button>
+  </header>
+  <div id="stream" aria-live="polite"></div>
+  <details id="details">
+    <summary>Show details</summary>
+  </details>
+  <form id="composer">
+    <input id="text" type="text" autocomplete="off" autofocus placeholder="Type a message">
+    <button type="submit">Send</button>
+  </form>
+  <script>
+    const stream = document.getElementById("stream");
+    const form = document.getElementById("composer");
+    const input = document.getElementById("text");
+    const details = document.getElementById("details");
+    const sessionId = (crypto.randomUUID && crypto.randomUUID()) || String(Date.now());
+
+    details.addEventListener("toggle", function () {
+      document.body.classList.toggle("show-details", details.open);
+    });
+
+    function add(role, text, meta) {
+      const el = document.createElement("div");
+      el.className = "msg " + role;
+      el.textContent = text;
+      if (meta) {
+        const m = document.createElement("div");
+        m.className = "meta";
+        m.textContent = meta;
+        el.appendChild(m);
+      }
+      stream.appendChild(el);
+      stream.scrollTop = stream.scrollHeight;
+    }
+
+    async function send(text) {
+      add("you", text);
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: text, session_id: sessionId })
+      });
+      const data = await res.json();
+      const bits = [];
+      if (data.source) bits.push("source: " + data.source);
+      if (data.card_id) bits.push("card: " + data.card_id);
+      if (typeof data.latency_ms === "number") bits.push(data.latency_ms + " ms");
+      add("me", data.reply || "", bits.join(" · "));
+    }
+
+    form.addEventListener("submit", function (event) {
+      event.preventDefault();
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = "";
+      send(text).catch(function () {
+        add("me", "I don't know.");
+      });
+    });
+
+    document.getElementById("reset").addEventListener("click", async function () {
+      await fetch("/api/chat/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId })
+      });
+      stream.replaceChildren();
+      input.focus();
+    });
+  </script>
+</body>
+</html>

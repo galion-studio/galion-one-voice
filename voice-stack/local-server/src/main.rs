@@ -31,6 +31,7 @@ fn real_main() -> Result<(), String> {
         .unwrap_or_else(|| "ui".into());
     let mut cli_dev = false;
     let mut half_duplex = false;
+    let mut text_only = false;
     let mut mouth = std::env::var("GALION_DUPLEX_MOUTH").unwrap_or_else(|_| "piper".into());
     let mut addr_set = false;
     let mut port: Option<u16> = None;
@@ -40,9 +41,11 @@ fn real_main() -> Result<(), String> {
             "--help" | "-h" => {
                 println!(
                     "samantha-local [--port 7881] [--addr 127.0.0.1:7881] [--ui DIR]\n\
-                     [--mouth piper|matcha|stub] [--half-duplex] [--profile dev]\n\
+                     [--mouth piper|matcha|stub] [--half-duplex] [--text-only] [--profile dev]\n\
                      Default is the duplex mic loop on 127.0.0.1:7881. --half-duplex\n\
-                     is the previous half-duplex path. --port sets 127.0.0.1:PORT.\n\
+                     is the previous half-duplex path. --text-only is HORBM typed chat\n\
+                     on 127.0.0.1:7884. It refuses port 7881 and does not open Vosk,\n\
+                     Piper, Matcha, Silero, or a microphone. --port sets 127.0.0.1:PORT.\n\
                      Binds 127.0.0.1 or ::1. GALION_VOICE_WS overrides the default when --addr is absent.\n\
                      GALION_SAMANTHA_WS is a deprecated alias and logs one warning.\n\
                      Duplex reads GALION_HORBM_KNOWLEDGE, GALION_VOSK_MODEL, and HORBM_DATA.\n\
@@ -93,6 +96,7 @@ fn real_main() -> Result<(), String> {
             }
             "--half-duplex" => half_duplex = true,
             "--duplex" => half_duplex = false,
+            "--text-only" => text_only = true,
             "--profile" => {
                 let name = args
                     .next()
@@ -111,9 +115,25 @@ fn real_main() -> Result<(), String> {
     if let Some(port) = port {
         addr_s = format!("127.0.0.1:{port}");
     }
+    if text_only && !addr_set && port.is_none() {
+        addr_s = samantha_local_server::default_text_addr().to_string();
+    }
     let addr: SocketAddr = addr_s
         .parse()
         .map_err(|_| format!("address must be 127.0.0.1:PORT or [::1]:PORT, got {addr_s}"))?;
+    if text_only {
+        if addr.port() == 7881 {
+            return Err("text-only chat refuses port 7881".into());
+        }
+        let ui_dir = PathBuf::from(&ui);
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        return runtime.block_on(samantha_local_server::serve_text_chat(
+            samantha_local_server::TextChatConfig { addr, ui_dir },
+        ));
+    }
     let ui_dir = PathBuf::from(&ui);
     if !ui_dir.join("index.html").is_file() {
         eprintln!(
