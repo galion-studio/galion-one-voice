@@ -1010,6 +1010,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "horbm-convo"
+version = "0.1.0"
+dependencies = [
+ "fst",
+]
+
+[[package]]
 name = "horbm-duplex-poc"
 version = "0.1.0"
 dependencies = [

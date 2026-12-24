@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Galion Labs
+
+[package]
+name = "horbm-convo"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+publish = false
+description = "CPU dialogue retrieval and ranking over the local HORBM reply FST pack"
+
+[dependencies]
+fst = "0.4.7"
