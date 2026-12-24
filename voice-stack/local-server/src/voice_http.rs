@@ -291,8 +291,37 @@ pub async fn voice_turn(State(app): State<AppState>, headers: HeaderMap, body: B
     }
     json_response(
         StatusCode::OK,
-        json!({"ok": true, "speech": !product.reply.is_empty()}),
+        json!({
+            "ok": true,
+            "speech": !product.reply.is_empty(),
+            "heard": product_heard(&product),
+            "reply": product.reply,
+            "source": product_source(&product),
+        }),
     )
+}
+
+fn product_heard(product: &TurnProduct) -> String {
+    for event in &product.events {
+        let Ok(value) = serde_json::from_str::<Value>(event) else {
+            continue;
+        };
+        if value.get("event").and_then(|kind| kind.as_str()) == Some("eot") {
+            if let Some(text) = value.get("text").and_then(|item| item.as_str()) {
+                if !text.trim().is_empty() {
+                    return text.to_string();
+                }
+            }
+        }
+        if value.get("type").and_then(|kind| kind.as_str()) == Some("turn") {
+            if let Some(text) = value.get("heard").and_then(|item| item.as_str()) {
+                if !text.trim().is_empty() {
+                    return text.to_string();
+                }
+            }
+        }
+    }
+    String::new()
 }
 
 pub async fn reply_audio(State(app): State<AppState>, Path(id): Path<String>) -> Response {

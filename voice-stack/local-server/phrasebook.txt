@@ -7,8 +7,10 @@
 # Every reply is a line GALION-ONE.md already allows. This file is MIT.
 # It is not a dialogue corpus. Edit it.
 #
-# "hello" is not listed. The smalltalk card alias already answers it,
-# and that greeting stays the card line. Add a line here to speak first.
+# Ordinary greetings and identity lines are exact keys. A card alias
+# does not speak first.
+
+hello	Hi. I'm here.
 
 what's your name	I'm Galion.
 what is your name	I'm Galion.

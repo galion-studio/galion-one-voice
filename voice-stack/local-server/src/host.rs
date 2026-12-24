@@ -1020,7 +1020,7 @@ mod tests {
     #[test]
     fn a_hit_logs_no_gap() {
         let (root, host) = deny_host("hit");
-        let heard = "where is the kettle";
+        let heard = "kettle";
         let out = turn(&host, heard);
         assert_eq!(out.reply, "The kettle is on the stove.");
         host.on_turn(heard, &out);
@@ -1057,9 +1057,9 @@ mod tests {
     #[test]
     fn a_granted_miss_logs_no_gap() {
         let (root, host) = grant_host("grant-miss");
-        let kettle = turn(&host, "where is the kettle");
+        let kettle = turn(&host, "kettle");
         assert_eq!(kettle.reply, "The kettle is on the stove.");
-        host.on_turn("where is the kettle", &kettle);
+        host.on_turn("kettle", &kettle);
         let miss = turn(&host, "who won the match");
         assert_eq!(miss.reply, "I don't know.");
         host.on_turn("who won the match", &miss);
@@ -1176,7 +1176,7 @@ mod tests {
         // The window stays shut and each heard line replaces the slot.
         let (root, host) = learn_host("last-line", true);
         let last = "thanks";
-        for line in ["where is the kettle", "my name is Northwind", last] {
+        for line in ["kettle", "my name is Northwind", last] {
             let out = turn(&host, line);
             host.on_turn(line, &out);
         }

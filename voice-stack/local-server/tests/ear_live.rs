@@ -15,7 +15,7 @@ use samantha_local_server::audio::samples_per_frame;
 use samantha_local_server::reply::{card_turn, EarLive, TurnOut};
 
 const CARD: &str = "The kettle is on the stove.";
-const ASK: &str = "where is the kettle";
+const ASK: &str = "kettle";
 
 fn tone(rate: u32, secs: f32, hz: f32) -> Vec<i16> {
     let n = (rate as f32 * secs) as usize;

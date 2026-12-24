@@ -333,16 +333,11 @@ pub struct CardFind {
 }
 
 impl CardFind {
-    /// An exact title or alias is confident. A covering hit speaks only
-    /// when a content word sits in the title or an alias. A word that
-    /// appears only in the body is not enough, even on a short card.
-    /// "what's your name" against a verse fails this. "where is the kettle"
-    /// against a kettle title passes.
+    /// Only an exact title or alias is confident. A covering hit, a partial
+    /// token overlap, or a body word is a miss. The spoken path then says
+    /// exactly `I don't know.` Cards are not edited to hide a bad cover.
     pub fn confident(&self) -> bool {
-        if self.phrase {
-            return true;
-        }
-        self.in_title
+        self.phrase
     }
 }
 
@@ -1356,7 +1351,15 @@ mod tests {
         assert!(!name.confident());
         let kettle = loaded.cards.find("where is the kettle").unwrap();
         assert_eq!(kettle.id, "fixture-kettle");
-        assert!(kettle.confident());
+        assert!(!kettle.phrase);
+        assert!(!kettle.confident());
+        let titled = loaded
+            .cards
+            .find("The kettle is on the hob.")
+            .unwrap();
+        assert_eq!(titled.id, "fixture-kettle");
+        assert!(titled.phrase);
+        assert!(titled.confident());
         let hello = loaded.cards.find("hello").unwrap();
         assert_eq!(hello.id, "fixture-hello");
         assert!(hello.phrase);
@@ -1365,7 +1368,7 @@ mod tests {
     }
 
     #[test]
-    fn a_body_only_cover_is_not_confident_and_an_alias_word_is() {
+    fn a_body_only_cover_is_not_confident_and_an_exact_alias_is() {
         let dir = temp_dir("body");
         std::fs::write(
             dir.join("horbm").join("fixture-note.json"),
@@ -1397,9 +1400,12 @@ mod tests {
         assert_eq!(alias.id, "fixture-hob");
         assert!(!alias.phrase);
         assert!(alias.in_title);
-        assert!(alias.confident());
-        let exact = loaded.cards.find("hello");
-        assert!(exact.is_none());
+        assert!(!alias.confident());
+        let exact = loaded.cards.find("kettle").unwrap();
+        assert_eq!(exact.id, "fixture-hob");
+        assert!(exact.phrase);
+        assert!(exact.confident());
+        assert!(loaded.cards.find("hello").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

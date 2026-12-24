@@ -95,6 +95,7 @@ function noteMic(samples) {
   const now = performance.now();
   if (sources.length) {
     if (!interruptAt) interruptAt = now;
+    stopPlayback();
   } else {
     lastSpeechAt = now;
   }
@@ -358,14 +359,13 @@ async function start() {
     ctx = new AudioContext();
     await ctx.resume();
     if (mine !== gen) return;
-    // Browser echo cancellation and noise suppression duck the mic while the
-    // reply plays, so the server never saw energy and barge-in did not fire.
-    // The server drops a frame that matches the mouth it just played.
+    // Browser echo cancel, noise suppression, and gain keep the take clean.
+    // User speech during playback still interrupts on this page.
     stream = await navigator.mediaDevices.getUserMedia({
       audio: {
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
         channelCount: 1
       }
     });

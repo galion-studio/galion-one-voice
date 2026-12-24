@@ -3,8 +3,9 @@
 //! Local HORBM mind. A turn is [`galion_sam_horbm::CardEngine::turn_with_ear`].
 //! Typed text passes no listener point. A live mic utterance passes that
 //! utterance's point. The spoken line is a Galion phrasebook hit, else a
-//! card whose title or alias contains a content word, else exactly
-//! `I don't know.` The conversational reply pack is not spoken. `Idle` is `remember`
+//! card whose normalised title or alias equals the heard line, else exactly
+//! `I don't know.` A partial or covering hit is that miss. Cards are not
+//! edited. The conversational reply pack is not spoken. `Idle` is `remember`
 //! denied: cards answer, and the clause fixture covers a card miss. A granted
 //! retrieval miss is `I don't know.` until the engine speaks a loaded card.
 //! That card read does not take the retrieval cell lock again. A deep miss
@@ -243,8 +244,9 @@ impl HorbmMind {
 
     /// One spoken line for every answer path.
     ///
-    /// Order: an exact phrasebook line, then a confident knowledge card,
-    /// then exactly `I don't know.`. The reply pack is not consulted.
+    /// Order: an exact phrasebook line, then an exact card title or alias,
+    /// then exactly `I don't know.`. A cover hit is that miss. The reply
+    /// pack is not consulted.
     fn answer_heard(&mut self, heard: &str, ear: Option<horbm::Heard>) -> Result<TurnOut, String> {
         if let Some(hit) = self.phrases.lookup(heard) {
             return Ok(self.finish(ear, phrase_out(&hit)));
@@ -445,16 +447,15 @@ mod tests {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("knowledge");
         let mut plain = HorbmMind::open(&dir);
         let mut probed = HorbmMind::open(&dir);
-        assert_eq!(
-            probed.draft_card_id("where is the kettle").as_deref(),
-            Some("kettle")
-        );
-        let line = probed.draft_line("where is the kettle").unwrap();
+        assert_eq!(probed.draft_card_id("kettle").as_deref(), Some("kettle"));
+        let line = probed.draft_line("kettle").unwrap();
         assert_eq!(line.0, "kettle");
         assert_eq!(line.1, "The kettle is on the stove.");
+        assert_eq!(probed.draft_card_id("where is the kettle"), None);
+        assert_eq!(probed.draft_line("where is the kettle"), None);
         assert_eq!(probed.draft_card_id("who won the match"), None);
         assert_eq!(probed.draft_line("who won the match"), None);
-        for line in ["where is the kettle", "who won the match"] {
+        for line in ["kettle", "who won the match"] {
             let a = plain.turn(line).unwrap();
             let b = probed.turn(line).unwrap();
             assert_eq!(a.reply, b.reply);
@@ -471,12 +472,16 @@ mod tests {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("knowledge");
         let names_before = names(&dir);
         let mut mind = HorbmMind::open(&dir);
-        let hit = mind.turn("where is the kettle").unwrap();
+        let hit = mind.turn("kettle").unwrap();
         assert_eq!(hit.reply, "The kettle is on the stove.");
         assert_eq!(hit.first_clause, "The kettle");
         assert_eq!(hit.rest, "is on the stove.");
         assert!(hit.sources.iter().any(|s| s == "card:kettle"));
         assert!(!hit.reply.contains("brain-unlinked"));
+        let cover = mind.turn("where is the kettle").unwrap();
+        assert_eq!(cover.reply, "I don't know.");
+        let titled = mind.turn("what is a kettle").unwrap();
+        assert_eq!(titled.reply, "I don't know.");
         let miss = mind.turn("who won the match").unwrap();
         assert_eq!(miss.reply, "I don't know.");
         assert_eq!(miss.first_clause, "I don't know.");
@@ -511,7 +516,7 @@ mod tests {
         cfg.retrieval.remember = true;
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("knowledge");
         let mut mind = HorbmMind::open_configured(&dir, &cfg);
-        let hit = mind.turn("where is the kettle").unwrap();
+        let hit = mind.turn("kettle").unwrap();
         assert_eq!(hit.reply, "The kettle is on the stove.");
         assert_eq!(hit.first_clause, "The kettle");
         assert_eq!(hit.rest, "is on the stove.");
@@ -532,8 +537,8 @@ mod tests {
     fn text_turn_matches_a_turn_with_no_ear_point() {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("knowledge");
         let mut mind = HorbmMind::open(&dir);
-        let via_turn = mind.turn("where is the kettle").unwrap();
-        let via_ear = mind.turn_heard("where is the kettle", None).unwrap();
+        let via_turn = mind.turn("kettle").unwrap();
+        let via_ear = mind.turn_heard("kettle", None).unwrap();
         assert_eq!(via_turn.reply, via_ear.reply);
         assert_eq!(via_turn.reply, "The kettle is on the stove.");
         assert_eq!(via_turn.sources, via_ear.sources);
@@ -625,13 +630,13 @@ mod tests {
         );
         assert!(human.sources[0].starts_with("phrase:"));
         assert!(!human.sources[0].is_empty());
-        let kettle = mind.turn("where is the kettle").unwrap();
+        let kettle = mind.turn("kettle").unwrap();
         assert_eq!(kettle.reply, "The kettle is on the stove.");
         assert_eq!(kettle.answer_source(), "card");
         assert!(kettle.sources.iter().any(|source| source == "card:kettle"));
         let titled = mind.turn("what is a kettle").unwrap();
-        assert_eq!(titled.reply, "The kettle is on the stove.");
-        assert!(titled.sources.iter().any(|source| source == "card:kettle"));
+        assert_eq!(titled.reply, "I don't know.");
+        assert_eq!(titled.answer_source(), "miss");
         let miss = mind.turn("what is the capital of nowhere").unwrap();
         assert_eq!(miss.reply, "I don't know.");
         assert_eq!(miss.answer_source(), "miss");
@@ -647,12 +652,12 @@ mod tests {
     }
 
     #[test]
-    fn hello_stays_the_card_and_a_body_only_kettle_is_a_miss() {
+    fn hello_is_the_phrasebook_and_a_body_only_kettle_is_a_miss() {
         let book = crate::phrasebook::Phrasebook::bundled();
-        assert!(book.lookup("hello").is_none());
+        assert_eq!(book.lookup("hello").unwrap().reply, "Hi. I'm here.");
         let knowledge = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("knowledge");
         let mut plain = HorbmMind::open(&knowledge);
-        assert_eq!(plain.turn("hello").unwrap().reply, "I don't know.");
+        assert_eq!(plain.turn("hello").unwrap().reply, "Hi. I'm here.");
 
         let dir = std::env::temp_dir().join(format!(
             "horbm-mind-hello-{}-{}",
@@ -692,15 +697,8 @@ mod tests {
         .unwrap();
         let mut mind = HorbmMind::open(&dir);
         let hello = mind.turn("hello").unwrap();
-        assert_eq!(hello.reply, "Hi there. How can I help?");
-        assert!(hello
-            .sources
-            .iter()
-            .any(|source| source == "card:fixture-hello"));
-        assert!(hello
-            .sources
-            .iter()
-            .all(|source| !source.starts_with("phrase:")));
+        assert_eq!(hello.reply, "Hi. I'm here.");
+        assert_eq!(hello.sources, vec!["phrase:hello".to_string()]);
         assert!(hello.sources.iter().all(|source| source != "pack"));
         let hi = mind.turn("hi").unwrap();
         assert_eq!(hi.reply, "Hi. I'm here.");
