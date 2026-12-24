@@ -10,7 +10,7 @@ use samantha_local_server::{
 #[test]
 fn one_full_turn_through_horbm_voice() {
     let mut session =
-        NativeSession::scripted([EarEvent::end("where is the kettle"), EarEvent::quiet()]);
+        NativeSession::scripted([EarEvent::end("kettle"), EarEvent::quiet()]);
     assert_eq!(session.brain(), BOOT_BRAIN);
     assert_eq!(session.brain(), "horbm");
     assert_eq!(session.mouth_device(), BOOT_MOUTH_DEVICE);
@@ -39,7 +39,7 @@ fn one_full_turn_through_horbm_voice() {
 #[test]
 fn barge_in_stays_inside_200_ms_end_to_end() {
     let mut session = NativeSession::scripted([
-        EarEvent::end("where is the kettle"),
+        EarEvent::end("kettle"),
         EarEvent::quiet(),
         EarEvent::partial("stop"),
         EarEvent::partial("stop"),
@@ -68,7 +68,7 @@ fn barge_in_stays_inside_200_ms_end_to_end() {
 
 #[test]
 fn a_backchannel_does_not_cancel_end_to_end() {
-    let mut script = vec![EarEvent::end("where is the kettle"), EarEvent::quiet()];
+    let mut script = vec![EarEvent::end("kettle"), EarEvent::quiet()];
     for _ in 0..6 {
         script.push(EarEvent::partial("yeah"));
     }

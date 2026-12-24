@@ -7,7 +7,7 @@
 //! and a next-word completion. The completion is a draft query only and is
 //! never spoken. `replies.fst` is not loaded. The spoken line is
 //! [`crate::brain::HorbmMind::turn_heard`]: an exact Galion phrasebook line,
-//! else a confident knowledge card, else exactly `I don't know.`.
+//! else an exact card title or alias, else exactly `I don't know.`.
 //! A missing prefix index stays off.
 
 use std::path::{Path, PathBuf};

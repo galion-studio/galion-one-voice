@@ -1783,7 +1783,7 @@ mod tests {
         assert!(!out.pcm.is_empty());
         assert_eq!(heard.lock().unwrap().as_slice(), ["I don't know."]);
         assert_eq!(pipe.voice_turns(), 1);
-        let mut kettle = pipe.push_text("where is the kettle", 1);
+        let mut kettle = pipe.push_text("kettle", 1);
         kettle.drain_audio();
         assert_eq!(kettle.reply, "The kettle is on the stove.");
         assert!(kettle.sources_ok());
@@ -1795,7 +1795,7 @@ mod tests {
         let heard = Arc::new(Mutex::new(Vec::new()));
         let mut pipe = test_pipe(
             heard.clone(),
-            Ear::Script("where is the kettle".into()),
+            Ear::Script("kettle".into()),
             "script",
         );
         assert!(pipe.vad_ready);
@@ -1814,7 +1814,7 @@ mod tests {
         let heard = Arc::new(Mutex::new(Vec::new()));
         let mut pipe = test_pipe(
             heard.clone(),
-            Ear::Script("where is the kettle".into()),
+            Ear::Script("kettle".into()),
             "script",
         );
         let loud = vec![8_000i16; FRAME];
@@ -2227,7 +2227,7 @@ elif line=='quit':\n        break\n"
         let mut pipe = native_pipe();
         assert_eq!(pipe.info().mouth, "native");
         assert_eq!(pipe.info().voice, "text");
-        let mut hit = pipe.push_text("where is the kettle", 0);
+        let mut hit = pipe.push_text("kettle", 0);
         let reply = hit.reply.clone();
         hit.drain_audio();
         assert!(hit.pcm.is_empty());
@@ -2299,7 +2299,7 @@ elif line=='quit':\n        break\n"
         };
         assert!(welcome.contains("\"type\":\"welcome\""));
         ws.send(Message::Text(
-            "{\"schema\":\"galion-samantha-ws/1\",\"type\":\"text\",\"text\":\"where is the kettle\"}"
+            "{\"schema\":\"galion-samantha-ws/1\",\"type\":\"text\",\"text\":\"kettle\"}"
                 .into(),
         ))
         .await

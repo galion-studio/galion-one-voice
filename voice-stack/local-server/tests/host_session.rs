@@ -23,7 +23,7 @@ type Sock = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
 const PERSON_LINE: &str = "my name is Northwind";
 const MISS_LINE: &str = "who won the match";
-const HIT_LINE: &str = "where is the kettle";
+const HIT_LINE: &str = "kettle";
 
 fn scratch(label: &str) -> PathBuf {
     static N: AtomicU64 = AtomicU64::new(0);

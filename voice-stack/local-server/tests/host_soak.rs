@@ -110,7 +110,7 @@ mod soak {
 
     /// Card hit, miss, a statement that teaches that miss, the pin, the recall, a forget.
     const LINES: [&str; 6] = [
-        "where is the kettle",
+        "kettle",
         "who won the match",
         "northwind won the match",
         "remember that my favourite colour is blue",

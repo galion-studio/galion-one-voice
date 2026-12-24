@@ -85,11 +85,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bundled_lines_are_exact_and_hello_is_left_to_the_card() {
+    fn bundled_lines_are_exact_including_hello() {
         let book = Phrasebook::bundled();
         assert!(book.len() > 10);
-        assert!(book.lookup("hello").is_none());
-        assert!(book.lookup("Hello!").is_none());
+        let hello = book.lookup("hello").unwrap();
+        assert_eq!(hello.reply, "Hi. I'm here.");
+        assert_eq!(book.lookup("Hello!").unwrap().reply, "Hi. I'm here.");
         let name = book.lookup("What's your name?").unwrap();
         assert_eq!(name.key, "what s your name");
         assert_eq!(name.reply, "I'm Galion.");

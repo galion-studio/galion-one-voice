@@ -49,6 +49,26 @@ impl VoskPartials {
             last: String::new(),
         })
     }
+
+    /// Drop this take's recognizer and open a new one. The model stays.
+    fn fresh(&mut self) {
+        self.last.clear();
+        let previous = self.rec;
+        match self.ffi.recognizer_new(self.model, SAMPLE_RATE as f32) {
+            Ok(rec) if !rec.is_null() => {
+                if !previous.is_null() {
+                    self.ffi.recognizer_free(previous);
+                }
+                self.ffi.set_words(rec, 0);
+                self.rec = rec;
+            }
+            _ => {
+                if !previous.is_null() {
+                    self.ffi.reset(previous);
+                }
+            }
+        }
+    }
 }
 
 impl Drop for VoskPartials {
@@ -62,6 +82,9 @@ impl Drop for VoskPartials {
 
 impl Partials for VoskPartials {
     fn finish_utterance(&mut self) -> String {
+        if self.rec.is_null() {
+            return std::mem::take(&mut self.last);
+        }
         let heard = std::mem::take(&mut self.last);
         // The partial is already the line. `final_result` flushes the
         // lattice and is the wait between the pause and the first mouth
@@ -74,11 +97,16 @@ impl Partials for VoskPartials {
     }
 
     fn reset(&mut self) {
-        self.ffi.reset(self.rec);
-        self.last.clear();
+        // A new HTTP take must not keep the previous lattice. Reset can
+        // leave a sticky hypothesis on some libvosk builds, so this drops
+        // the recognizer and opens a fresh one on the same model.
+        self.fresh();
     }
 
     fn push_frame(&mut self, pcm: &[i16], _t_ms: u64) -> String {
+        if self.rec.is_null() {
+            return String::new();
+        }
         let rc = match self.ffi.accept_s(self.rec, pcm) {
             Ok(rc) => rc,
             Err(_) => return self.last.clone(),

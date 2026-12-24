@@ -355,8 +355,8 @@ impl<M: Mouth, P: Partials> Duplex<M, P> {
         self.scorer.set_hold_ms(ms);
     }
 
-    /// A new HTTP take. The recognizer, the contour, and the mouth floor
-    /// belong to the previous take and must not append.
+    /// A new HTTP take. The recognizer is opened fresh, and the contour
+    /// and the mouth floor belong to the previous take and must not append.
     pub fn begin_take(&mut self) {
         self.end_take();
         self.stop_mouth();

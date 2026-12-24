@@ -811,10 +811,10 @@ async function enableMic(opts){
   ensureAudio();
   if(productIsOne()) playSound("wake");
   const duplexProbe=probeDuplex();
-  // Echo cancellation and noise suppression duck the mic while the reply
-  // plays, so the server never sees energy and barge-in does not fire.
+  // Browser echo cancel, noise suppression, and gain keep the take clean.
+  // User speech during playback still stops the reply on this page.
   const gum=navigator.mediaDevices.getUserMedia({
-    audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1},
+    audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1},
     video:false
   });
   try{
@@ -1087,8 +1087,10 @@ function sendHeard(fields){
 function noteDxMic(samples){
   if(dxRms(samples)<200) return;
   const now=performance.now();
-  if(dxSources.length){ if(!dxInterruptAt) dxInterruptAt=now; }
-  else dxLastSpeech=now;
+  if(playing||dxSources.length){
+    if(!dxInterruptAt) dxInterruptAt=now;
+    stopDuplexPlay();
+  }else dxLastSpeech=now;
 }
 function noteDxScheduled(pcm){
   if(!dxAllowSpeech||dxHeardSent||!dxLastSpeech) return;

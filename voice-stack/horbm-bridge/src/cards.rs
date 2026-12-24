@@ -33,8 +33,8 @@ struct Card {
     id: String,
     text: String,
     blob: String,
-    /// Heading and file name. A body word alone does not speak the card.
-    name_tokens: Vec<String>,
+    /// Normalised heading and file name. Spoken match is exact.
+    names: Vec<String>,
 }
 
 /// Cards loaded once. The directory is not opened for writing.
@@ -107,13 +107,13 @@ impl CardBrain {
             } else {
                 String::new()
             };
-            let name_tokens = name_tokens_of(&id, &heading);
+            let names = exact_names(&id, &heading);
             let blob = format!("{id} {body}").to_ascii_lowercase();
             cards.push(Card {
                 id,
                 text: body,
                 blob,
-                name_tokens,
+                names,
             });
         }
         cards.sort_by(|a, b| a.id.cmp(&b.id));
@@ -470,10 +470,9 @@ impl CardEngine {
 
     /// True when a card hit is specific enough to speak.
     ///
-    /// An exact title or alias passes. A covering hit passes when a content
-    /// word is in the title or an alias ([`horbm::CardFind::confident`]).
-    /// A markdown note passes when a content word is in the heading or the
-    /// file name. A body-only cover is a miss. The kettle note stays true.
+    /// An exact normalised title or alias passes. A covering hit, a partial
+    /// token, or a body word is a miss. A markdown note passes only when
+    /// the query is the heading or the file name. Cards are not edited.
     pub fn accepts_card(&self, text: &str) -> bool {
         self.confident_match(text).is_some()
     }
@@ -688,25 +687,39 @@ fn markdown_heading(text: &str) -> String {
         .to_string()
 }
 
-fn name_tokens_of(id: &str, heading: &str) -> Vec<String> {
-    let mut out = tokens(heading);
-    for token in tokens(id) {
-        if !out.iter().any(|have| have == &token) {
-            out.push(token);
+fn phrase_norm(raw: &str) -> String {
+    let mut out = String::new();
+    let mut space = true;
+    for ch in raw.chars() {
+        if ch.is_alphanumeric() {
+            for lower in ch.to_lowercase() {
+                out.push(lower);
+            }
+            space = false;
+        } else if !space {
+            out.push(' ');
+            space = true;
+        }
+    }
+    out.trim().to_string()
+}
+
+fn exact_names(id: &str, heading: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in [heading, id] {
+        let key = phrase_norm(raw);
+        if !key.is_empty() && !out.iter().any(|have| have == &key) {
+            out.push(key);
         }
     }
     out
 }
 
 impl Card {
-    /// A content word of `query` is in the heading or the file name.
+    /// Exact normalised heading or file name. A cover token is not a match.
     fn name_covers(&self, query: &str) -> bool {
-        let terms = tokens(query);
-        terms.iter().any(|term| {
-            term.len() >= 3
-                && !matches!(term.as_str(), "name" | "names" | "thing" | "things")
-                && self.name_tokens.iter().any(|token| token == term)
-        })
+        let key = phrase_norm(query);
+        !key.is_empty() && self.names.iter().any(|name| name == &key)
     }
 }
 

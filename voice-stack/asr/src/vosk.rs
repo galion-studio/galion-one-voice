@@ -98,8 +98,20 @@ impl VoskAsr {
     }
 
     fn reset_rec(&mut self) {
-        self.ffi.reset(self.rec);
-        self.ffi.set_words(self.rec, 1);
+        // One finished take, one recognizer. A reset that keeps the old
+        // lattice lets the next wav append to the previous line.
+        let previous = self.rec;
+        let rec = self.ffi.recognizer_new(self.model, SAMPLE_RATE as f32);
+        if !rec.is_null() {
+            if !previous.is_null() {
+                self.ffi.recognizer_free(previous);
+            }
+            self.ffi.set_words(rec, 1);
+            self.rec = rec;
+        } else if !previous.is_null() {
+            self.ffi.reset(previous);
+            self.rec = previous;
+        }
         self.open_samples = 0;
         self.last_partial.clear();
     }
@@ -107,6 +119,11 @@ impl VoskAsr {
     fn feed_samples(&mut self, samples: &[i16]) -> Result<Vec<AsrEvent>, AsrError> {
         if samples.is_empty() {
             return Ok(Vec::new());
+        }
+        if self.rec.is_null() {
+            return Err(AsrError::new(
+                "vosk recognizer is not open. No transcript was invented.",
+            ));
         }
         let mut bytes = Vec::with_capacity(samples.len() * 2);
         for sample in samples {
@@ -161,6 +178,11 @@ impl Asr for VoskAsr {
         }
         if self.open_samples == 0 {
             return Ok(events);
+        }
+        if self.rec.is_null() {
+            return Err(AsrError::new(
+                "vosk recognizer is not open. No transcript was invented.",
+            ));
         }
         let (text, words) = result_of(&self.ffi.final_result(self.rec))?;
         let audio_ms = samples_to_ms(self.fed);
