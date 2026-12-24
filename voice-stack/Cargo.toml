@@ -17,6 +17,7 @@ members = [
     "empathy",
     "eval-golden",
     "horbm-bridge",
+    "horbm-convo",
     "horbm-prefix",
     "latency-harness",
     "linux-package",

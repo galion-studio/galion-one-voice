@@ -1,0 +1,6 @@
+/target
+/.cargo-home
+/index/
+*.fst
+replies.pack
+replies.meta.json
