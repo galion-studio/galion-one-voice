@@ -1,0 +1,9 @@
+# Cleaned dialogue packs stay on the laptop. Never commit them.
+out/
+*.tsv
+*.jsonl
+*.csv
+prefix.fst
+replies.fst
+replies.pack
+replies.meta.json
