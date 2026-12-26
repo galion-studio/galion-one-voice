@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Galion Labs
+# Own workspace. This crate is not a member of the root workspace, of
+# `horbm/Cargo.toml`, or of `voice-stack/Cargo.toml`. Laptop tests:
+# `cargo test --manifest-path horbm-core/horbm-agent/Cargo.toml`
+
+[workspace]
+
+[package]
+name = "horbm-agent"
+description = "Deterministic one-brain router: plain English to conversation or a gated local tool call. No LLM, no network."
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+publish = false
+rust-version = "1.85"
+readme = "README.md"
+
+[dependencies]
