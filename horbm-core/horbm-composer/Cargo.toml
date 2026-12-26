@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Galion Labs
+# Own workspace. This crate is standalone: it is not a member of the root
+# workspace or of `horbm/Cargo.toml`. `cargo test` runs from this directory.
+
+[workspace]
+
+[package]
+name = "horbm-composer"
+description = "Deterministic HORBM clause composer: one matched card in, a short spoken reply and separate provenance out."
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+publish = false
+rust-version = "1.85"
+
+[dependencies]
