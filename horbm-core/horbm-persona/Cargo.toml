@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Galion Labs
+# Galion Voice — Perpetual Open MIT License
+#
+# Standalone crate. Not a member of the root workspace, the horbm workspace,
+# or the voice-stack workspace. Laptop tests:
+#   cargo test --manifest-path horbm-core/horbm-persona/Cargo.toml
+
+[package]
+name = "horbm-persona"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+publish = false
+rust-version = "1.85"
+description = "HORBM live emotion and persona signal bridge. Samantha and Jarvis modes, 80 ms VAD or text pacing in, structural response parameters out. CPU only. No reply text."
+
+[dependencies]
+# Intentionally zero dependencies. No model, no network, no audio.
+
+# Own workspace so `cargo test --workspace` at the repo root does not pick this up.
+[workspace]
