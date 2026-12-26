@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Galion Labs
+# Own workspace. Isolated from the root, horbm, and voice-stack workspaces.
+
+[workspace]
+
+[package]
+name = "horbm-compiler"
+description = "Compile local JSON knowledge cards and TSV dialogue pairs into a versioned .horbm pack for zero-copy mmap reads."
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+rust-version = "1.85"
+
+[dependencies]
+memmap2 = "0.9"
+serde_json = "1"
+sha2 = "0.10"
+
+[[bin]]
+name = "horbm-compile"
+path = "src/bin/horbm-compile.rs"
