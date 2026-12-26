@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Galion Labs
+
+[package]
+name = "horbm-decompiler"
+description = "Inspect, verify, dump, and diff HORBM binary packs, replies.pack, and JSONL dumps. CPU only. No network."
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+publish = false
+rust-version = "1.85"
+default-run = "horbm-decompile"
+
+[lib]
+name = "horbm_decompiler"
+path = "src/lib.rs"
+
+[[bin]]
+name = "horbm-decompile"
+path = "src/bin/horbm-decompile.rs"
+
+[dependencies]
+# JSONL dump and JSONL/card inspect. MIT OR Apache-2.0.
+serde_json = "1"
+# Integrity checksum on .horbm packs. MIT OR Apache-2.0.
+sha2 = "0.10"
+
+[workspace]
