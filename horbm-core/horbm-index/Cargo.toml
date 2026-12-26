@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Galion Labs
+# Own workspace. Not a member of the root workspace or of horbm/Cargo.toml.
+# `cargo test --workspace` at the repo root does not build this crate.
+
+[workspace]
+
+[package]
+name = "horbm-index"
+description = "Zero-allocation CPU query index for HORBM. Exact and prefix lookup, BM25F postings, and a flat HIX1 byte buffer."
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+publish = false
+rust-version = "1.85"
+
+[dependencies]
