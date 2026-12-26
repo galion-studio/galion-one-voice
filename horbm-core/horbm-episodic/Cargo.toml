@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Galion Labs
+# Standalone crate. Not a member of the repo root workspace or horbm/Cargo.toml.
+# Isolation: this directory is the whole crate. Do not add it to another manifest
+# from this change.
+
+[workspace]
+
+[package]
+name = "horbm-episodic"
+description = "Local-only, consent-gated episodic user memory. Append-only JSONL. Deny by default."
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+publish = false
+rust-version = "1.85"
+
+[dependencies]
+# serde and serde_json are MIT OR Apache-2.0 (serde-rs).
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
