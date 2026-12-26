@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Galion Labs
+# Standalone crate. Not a member of the repo root workspace, so
+# `cargo test --workspace` at the repo root does not build it.
+
+[package]
+name = "horbm-protocol"
+description = "galion-companion/1 JSON wire frames for Desktop, Phone, SmartTv, and Watch surfaces."
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+publish = false
+rust-version = "1.85"
+readme = "README.md"
+
+[dependencies]
+# serde and serde_json are MIT OR Apache-2.0. See README.md credits.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[workspace]
+resolver = "2"
