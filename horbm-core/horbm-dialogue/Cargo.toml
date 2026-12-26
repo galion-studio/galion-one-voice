@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Galion Labs
+# Own workspace. Not a member of the repo root workspace or of horbm/Cargo.toml.
+# Build and test from this directory on the laptop:
+#   cargo test --manifest-path horbm-core/horbm-dialogue/Cargo.toml
+
+[workspace]
+
+[package]
+name = "horbm-dialogue"
+description = "CPU dialogue-graph ranker. Scores candidate replies against the last 8 turns. No ML runtime."
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+publish = false
+rust-version = "1.85"
+
+[dependencies]
